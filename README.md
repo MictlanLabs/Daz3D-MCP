@@ -219,7 +219,7 @@ settings, token and content index.
 | `fit_check` | Per body part: how deep it goes into furniture (and which way is out) or how far it floats |
 | `wearable_fit` | Fits clothing or hair to a figure, or unfits it |
 | `package_inspect` / `package_install` | Looks inside a .zip from another store and installs its content into a library |
-| `package_list` / `package_uninstall` | Lists installed packages / removes exactly the files one installed |
+| `package_list` / `package_uninstall` | Lists installed packages / removes the files one created and nobody changed, keeps files that were already there and puts back the ones it replaced |
 | `content_add_library` | Adds a folder to Daz Studio's content libraries |
 | `mesh_inspect` / `import_mesh` | Reads an OBJ or FBX (size, units, textures) / imports it at the right size, without dialogs |
 | `wearable_from_mesh` | Turns an imported garment into clothing that follows a figure (Transfer Utility) |
@@ -243,7 +243,7 @@ settings, token and content index.
 | `render` | Renders to a file and returns the image |
 | `render_shots` | Renders a conversation as a series of shots (faces, gazes and camera per line) for visual novels |
 | `render_cull` | Leaves out of the render what a camera cannot see (out of frame, behind it, clothing under clothing), keeping what still shapes the light; `cull=true` on `render`, `render_shots` and `render_animation` does it per shot |
-| `render_animation` | Renders every frame of the animation and joins them into an MP4 or GIF |
+| `render_animation` | Renders every frame of the animation and joins them into an MP4 or GIF; a stopped render continues where it left off, redoing empty, cut or out-of-date frames |
 | `run_script` | Runs DazScript for anything else (can be disabled) |
 | `daz_guide` | Returns the skills as text for agents without skills support |
 

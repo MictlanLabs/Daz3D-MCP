@@ -48,8 +48,10 @@ and the eyes; what stays is the set, the light and where the people are.
   `camera_shot` with the beat's shot fields and renders `NN_<name>.png`.
   Faces and gazes not named in a beat stay as they were, so name only what
   changes. It writes `shots.json` (beat, file, line, shot, camera) for the
-  game engine. `resume=true` (default) skips images already there, and
-  `only=[3]` redoes one beat while still setting the earlier faces.
+  game engine. `resume=true` (default) keeps images it already rendered for
+  the same beat, framing, settings and saved scene (`render-manifest.json`)
+  and redoes empty, cut or out-of-date ones; `only=[3]` redoes one beat while
+  still setting the earlier faces.
 
 ## The method
 

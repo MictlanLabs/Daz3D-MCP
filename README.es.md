@@ -221,7 +221,7 @@ configuración, el token y el índice de contenido.
 | `fit_check` | Por parte del cuerpo: cuánto se mete en un mueble (y por dónde sale) o cuánto flota |
 | `wearable_fit` | Ajusta ropa o pelo a una figura, o lo desajusta |
 | `package_inspect` / `package_install` | Revisa un .zip de otra tienda e instala su contenido en una biblioteca |
-| `package_list` / `package_uninstall` | Lista los paquetes instalados / borra exactamente los archivos que instaló uno |
+| `package_list` / `package_uninstall` | Lista los paquetes instalados / borra los archivos que creó uno y que nadie cambió, conserva los que ya estaban y restaura los que reemplazó |
 | `content_add_library` | Agrega una carpeta a las bibliotecas de contenido de Daz Studio |
 | `mesh_inspect` / `import_mesh` | Lee un OBJ o FBX (tamaño, unidades, texturas) / lo importa al tamaño correcto, sin diálogos |
 | `wearable_from_mesh` | Convierte una prenda importada en ropa que sigue a una figura (Transfer Utility) |
@@ -245,7 +245,7 @@ configuración, el token y el índice de contenido.
 | `render` | Renderiza a un archivo y devuelve la imagen |
 | `render_shots` | Renderiza una conversación como serie de planos (caras, miradas y cámara por línea) para novelas visuales |
 | `render_cull` | Deja fuera del render lo que la cámara no ve (fuera de cuadro, detrás de ella, ropa bajo otra ropa) y conserva lo que aún afecta a la luz; `cull=true` en `render`, `render_shots` y `render_animation` lo hace por plano |
-| `render_animation` | Renderiza cada cuadro de la animación y los une en un MP4 o GIF |
+| `render_animation` | Renderiza cada cuadro de la animación y los une en un MP4 o GIF; un render detenido sigue donde se quedó y rehace los cuadros vacíos, cortados o desactualizados |
 | `run_script` | Ejecuta DazScript para todo lo demás (se puede desactivar) |
 | `daz_guide` | Devuelve las skills como texto para agentes sin soporte de skills |
 

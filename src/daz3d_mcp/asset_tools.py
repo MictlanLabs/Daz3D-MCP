@@ -113,7 +113,8 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient], forg
                                                          "third-party library (~/Documents/DAZ 3D/Third Party "
                                                          "Library), which is added to Daz if needed.")] = None,
         overwrite: Annotated[bool, Field(description="Replace files that another package installed with "
-                                                     "different contents.")] = False,
+                                                     "different contents (kept aside and put back by "
+                                                     "package_uninstall).")] = False,
         name: Annotated[str | None, Field(description="Name to record the package under (default: the file "
                                                       "name).")] = None,
     ) -> dict:
@@ -157,8 +158,9 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient], forg
     async def package_uninstall(
         package: Annotated[str, Field(description="Package name from package_list.")],
     ) -> dict:
-        """Deletes the files a package_install wrote (not files other packages share). Ask the user first;
-        scenes that use the package will miss it."""
+        """Deletes the files a package_install created, if nobody changed them since. Files that were already
+        there or that other packages share stay, files it replaced (overwrite=true) get their earlier version
+        back, and edited files stay. Ask the user first; scenes that use the package will miss it."""
         try:
             result = await anyio.to_thread.run_sync(lambda: packages.uninstall(package))
         except packages.PackageError as exc:

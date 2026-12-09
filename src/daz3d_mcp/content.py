@@ -295,38 +295,39 @@ class ContentIndex:
                 scored.append((-score, len(stem), len(rel), lib.path, rel))
         scored.sort()
 
-        results = []
-        matched = 0
+        results: list[dict] = []
         reads = 0
         more = False
-        for *_, lib, rel in scored:
+        next_offset: int | None = None
+        position = max(offset, 0)
+        while position < len(scored):
+            *_, lib_path, rel = scored[position]
             if gen_want:
                 gen = generation_of(rel)
                 if not gen or _normalize(gen) != gen_want:
+                    position += 1
                     continue
+            item: dict | None = None
             if kind:
-                reads += 1
-                if reads > MAX_HEADER_READS:
-                    more = True
+                if reads >= MAX_HEADER_READS:
+                    more, next_offset = True, position
                     break
-                item = self.describe(lib, rel)
+                reads += 1
+                item = self.describe(lib_path, rel)
                 if item["kind"] != kind:
+                    position += 1
                     continue
-            else:
-                item = None
-            matched += 1
-            if matched <= offset:
-                continue
             if len(results) >= limit:
-                more = True
+                more, next_offset = True, position
                 break
-            results.append(item or self.describe(lib, rel))
+            results.append(item or self.describe(lib_path, rel))
+            position += 1
         if self._types_dirty:
             self.save()
         return {
             "results": results,
             "more": more,
-            "next_offset": offset + len(results) if more else None,
+            "next_offset": next_offset,
             "index": {"files": self.file_count, "libraries": self.libraries,
                       "built": time.strftime("%Y-%m-%d %H:%M", time.localtime(self.built_at))},
         }

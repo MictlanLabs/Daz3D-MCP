@@ -30,8 +30,10 @@ import stat
 import tempfile
 import time
 import zipfile
+from functools import partial
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import IO, Callable
 from urllib.parse import unquote
 
 from daz3d_mcp.content import generation_of, kind_of, read_asset_type, thumbnail_of
@@ -67,7 +69,7 @@ class PackageError(Exception):
 class Entry:
     path: str          # inside the (flattened) archive, posix
     size: int
-    open: object       # () -> binary file object
+    open: Callable[[], IO[bytes]]
     archive: str       # which archive it came from (for nested zips)
 
 
@@ -121,7 +123,7 @@ def _entries(source: Path, tmp: Path, warnings: list[str], nested: list[str], de
                     nested.append(rel)
                     out += _entries(full, tmp, warnings, nested, depth + 1, prefix, max_bytes)
                     continue
-                out.append(Entry(rel, full.stat().st_size, (lambda f=full: open(f, "rb")), str(source)))
+                out.append(Entry(rel, full.stat().st_size, partial(open, full, "rb"), str(source)))
         return out
 
     try:
@@ -154,7 +156,7 @@ def _entries(source: Path, tmp: Path, warnings: list[str], nested: list[str], de
                 shutil.copyfileobj(src, dst)
             out += _entries(inner, tmp, warnings, nested, depth + 1, prefix, max_bytes)
             continue
-        out.append(Entry(name, info.file_size, (lambda z=zf, i=info: z.open(i)), str(source)))
+        out.append(Entry(name, info.file_size, partial(zf.open, info), str(source)))
     return out
 
 
@@ -330,7 +332,7 @@ REF_SCAN_FILES = 4000         # and at most this many files of a package
 
 
 def _read_text(entry: Entry) -> bytes:
-    with entry.open() as fh:  # type: ignore[operator]
+    with entry.open() as fh:
         data = fh.read(REF_SCAN_BYTES)
     if data[:2] == b"\x1f\x8b":
         try:
@@ -502,28 +504,95 @@ def imports_dir() -> Path:
     return config_dir() / "imports"
 
 
-def _same_file(path: Path, entry: Entry) -> bool:
+CREATED = "created"
+PREEXISTING = "preexisting"
+REPLACED = "replaced"
+MANIFEST_VERSION = 2
+ORIGINAL_SUFFIX = ".dazmcp-original"
+
+Record = dict[str, str | None]
+
+
+def backups_dir(slug: str) -> Path:
+    return packages_dir() / "backups" / slug
+
+
+def _sha1_stream(fh: IO[bytes]) -> str:
+    h = hashlib.sha1()
+    for chunk in iter(lambda: fh.read(1 << 20), b""):
+        h.update(chunk)
+    return h.hexdigest()
+
+
+def _sha1_file(path: Path) -> str | None:
     try:
-        if path.stat().st_size != entry.size:
-            return False
+        with open(path, "rb") as fh:
+            return _sha1_stream(fh)
     except OSError:
-        return False
-    h1, h2 = hashlib.sha1(), hashlib.sha1()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h1.update(chunk)
-    with entry.open() as fh:  # type: ignore[operator]
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h2.update(chunk)
-    return h1.digest() == h2.digest()
+        return None
 
 
-def _copy(entry: Entry, dest: Path) -> None:
+def _sha1_entry(entry: Entry) -> str:
+    with entry.open() as fh:
+        return _sha1_stream(fh)
+
+
+def _copy(entry: Entry, dest: Path) -> str:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".dazmcp-part")
-    with entry.open() as src, open(tmp, "wb") as dst:  # type: ignore[operator]
-        shutil.copyfileobj(src, dst, 1 << 20)
+    h = hashlib.sha1()
+    with entry.open() as src, open(tmp, "wb") as dst:
+        for chunk in iter(lambda: src.read(1 << 20), b""):
+            h.update(chunk)
+            dst.write(chunk)
     tmp.replace(dest)
+    return h.hexdigest()
+
+
+def _move(src: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dest))
+
+
+def _read_manifest(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def manifest_entries(manifest: dict) -> dict[str, Record]:
+    entries = manifest.get("entries")
+    if isinstance(entries, dict):
+        return {rel: dict(rec) for rel, rec in entries.items() if isinstance(rec, dict)}
+    written = set(manifest.get("written", []))
+    return {rel: {"kind": CREATED if rel in written else PREEXISTING, "sha1": None}
+            for rel in manifest.get("files", [])}
+
+
+def _manifest_document(base: dict, entries: dict[str, Record]) -> dict:
+    out = dict(base)
+    out["version"] = MANIFEST_VERSION
+    out["entries"] = {rel: entries[rel] for rel in sorted(entries)}
+    out["files"] = sorted(entries)
+    out["created"] = sorted(r for r, rec in entries.items() if rec.get("kind") == CREATED)
+    out["preexisting"] = sorted(r for r, rec in entries.items() if rec.get("kind") == PREEXISTING)
+    out["replaced"] = sorted(r for r, rec in entries.items() if rec.get("kind") == REPLACED)
+    return out
+
+
+def _write_manifest(path: Path, base: dict, entries: dict[str, Record]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(_manifest_document(base, entries), indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _owns(record: Record | None, current: str | None) -> bool:
+    if not record or record.get("kind") not in (CREATED, REPLACED):
+        return False
+    return record.get("sha1") is None or record.get("sha1") == current
 
 
 def install(source: Path, library: Path, overwrite: bool = False, max_bytes: int = 0,
@@ -539,29 +608,71 @@ def install(source: Path, library: Path, overwrite: bool = False, max_bytes: int
             raise PackageError("Nothing to install: " + " ".join(plan.warnings))
         slug = _slug(name or plan.name)
         manifest_path = packages_dir() / f"{slug}.json"
-        previous = json.loads(manifest_path.read_text("utf-8")) if manifest_path.is_file() else None
+        previous = _read_manifest(manifest_path) if manifest_path.is_file() else None
+        same_library = previous is not None and previous.get("library") == str(library)
+        prev_entries = manifest_entries(previous) if previous and same_library else {}
 
-        conflicts, same, todo = [], [], []
+        conflicts: list[str] = []
+        same: list[str] = []
+        records: dict[str, Record] = dict(prev_entries)
+        todo: list[tuple[Entry, Record, str | None]] = []
         for e in plan.content:
             dest = library / e.path
-            if dest.exists():
-                if _same_file(dest, e):
-                    same.append(e.path)
-                    continue
-                owned = previous and e.path in previous.get("files", []) and previous.get("library") == str(library)
-                if not overwrite and not owned:
-                    conflicts.append(e.path)
-                    continue
-            todo.append(e)
+            prev = prev_entries.get(e.path)
+            if not dest.exists():
+                kept: Record = dict(prev) if prev and prev.get("kind") == REPLACED else {"kind": CREATED}
+                todo.append((e, kept, None))
+                continue
+            current = _sha1_file(dest)
+            incoming = _sha1_entry(e)
+            if current == incoming:
+                same.append(e.path)
+                if prev and prev.get("kind") in (CREATED, REPLACED):
+                    records[e.path] = {**prev, "sha1": incoming}
+                else:
+                    records[e.path] = {"kind": PREEXISTING, "sha1": current}
+                continue
+            if _owns(prev, current) and prev is not None:
+                todo.append((e, dict(prev), None))
+                continue
+            if not overwrite:
+                conflicts.append(e.path)
+                continue
+            if prev and prev.get("kind") in (CREATED, REPLACED):
+                todo.append((e, dict(prev), None))
+            else:
+                todo.append((e, {"kind": REPLACED, "original_sha1": current}, current))
         if conflicts:
             raise PackageError(
                 f"{len(conflicts)} files already exist in {library} with different contents (another package or "
                 f"version installed them), e.g. {', '.join(conflicts[:5])}. Pass overwrite=true to replace them.")
 
-        written = []
-        for e in todo:
-            _copy(e, library / e.path)
-            written.append(e.path)
+        base: dict[str, object] = {
+            "name": plan.name,
+            "slug": slug,
+            "source": str(source),
+            "library": str(library),
+            "installed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "layout": plan.layout,
+            "written": [],
+            "meshes_dir": None,
+            "meshes": [],
+        }
+        written: list[str] = []
+        try:
+            for e, record, original in todo:
+                dest = library / e.path
+                if original is not None:
+                    backup = backups_dir(slug) / e.path
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(dest, backup)
+                    record["backup"] = str(backup)
+                record["sha1"] = _copy(e, dest)
+                records[e.path] = record
+                written.append(e.path)
+        finally:
+            base["written"] = written
+            _write_manifest(manifest_path, base, records)
 
         mesh_root = imports_dir() / slug
         mesh_files = []
@@ -574,33 +685,23 @@ def install(source: Path, library: Path, overwrite: bool = False, max_bytes: int
                 rel = e.path[len(common) + 1:] if common else e.path
                 _copy(e, mesh_root / rel)
                 mesh_files.append(rel)
+        base["meshes_dir"] = str(mesh_root) if mesh_files else None
+        base["meshes"] = mesh_files
+        _write_manifest(manifest_path, base, records)
 
-        files = sorted(set((previous or {}).get("files", []) if previous and previous.get("library") == str(library)
-                           else []) | set(written) | set(same))
-        manifest = {
-            "name": plan.name,
-            "slug": slug,
-            "source": str(source),
-            "library": str(library),
-            "installed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "layout": plan.layout,
-            "files": files,
-            "written": written,
-            "meshes_dir": str(mesh_root) if mesh_files else None,
-            "meshes": mesh_files,
-        }
-        packages_dir().mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps(manifest, indent=1), encoding="utf-8")
-
+    files = sorted(records)
     items = [describe_item(library, rel) for rel in files if _user_facing(rel)]
     meshes = [(mesh_root / m).as_posix() for m in mesh_files
               if PurePosixPath(m).suffix.lower() in IMPORTABLE_MESH_EXT]
+    kinds = [records[rel].get("kind") for rel in written]
     return {
         "package": slug,
         "name": plan.name,
         "library": library.as_posix(),
         "layout": plan.layout,
         "installed_files": len(written),
+        "created_files": kinds.count(CREATED),
+        "replaced_files": kinds.count(REPLACED),
         "already_there": len(same),
         "items": items[:80],
         "items_total": len(items),
@@ -626,46 +727,131 @@ def list_packages() -> list[dict]:
     return out
 
 
+def _inherit(record: Record, other: Record, other_slug: str, rel: str) -> Record | None:
+    kind = record.get("kind")
+    if kind not in (CREATED, REPLACED):
+        return None
+    mine = record.get("sha1")
+    other_kind = other.get("kind")
+    if other_kind == PREEXISTING:
+        if mine is not None and other.get("sha1") not in (None, mine):
+            return None
+    elif other_kind == REPLACED:
+        if mine is None or other.get("original_sha1") != mine:
+            return None
+        own_backup = other.get("backup")
+        if own_backup:
+            Path(own_backup).unlink(missing_ok=True)
+    else:
+        return None
+    heir: Record = {"kind": kind, "sha1": other.get("sha1") or mine}
+    if kind == REPLACED:
+        heir["original_sha1"] = record.get("original_sha1")
+        backup = record.get("backup")
+        if backup and Path(backup).is_file():
+            moved = backups_dir(other_slug) / rel
+            _move(Path(backup), moved)
+            heir["backup"] = str(moved)
+    return heir
+
+
 def uninstall(slug: str) -> dict:
     path = packages_dir() / f"{_slug(slug)}.json"
     if not path.is_file():
         names = [p["package"] for p in list_packages()]
         raise PackageError(f"No installed package {slug!r}. Installed: {', '.join(names) or 'none'}.")
-    m = json.loads(path.read_text("utf-8"))
+    m = _read_manifest(path)
+    if m is None:
+        raise PackageError(f"The record of {slug!r} ({path}) cannot be read.")
     library = Path(m["library"])
-    # Files other packages also list stay: they share them.
-    shared: set[str] = set()
-    for other in packages_dir().glob("*.json"):
+    own_slug = m.get("slug") or _slug(slug)
+    others: list[tuple[Path, dict, dict[str, Record]]] = []
+    for other in sorted(packages_dir().glob("*.json")):
         if other == path:
             continue
-        try:
-            o = json.loads(other.read_text("utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if o.get("library") == m["library"]:
-            shared |= set(o.get("files", []))
-    removed, kept = 0, []
+        o = _read_manifest(other)
+        if o is not None and o.get("library") == m["library"]:
+            others.append((other, o, manifest_entries(o)))
+    changed: set[Path] = set()
+    removed = restored = 0
+    shared: list[str] = []
+    preexisting: list[str] = []
+    modified: list[str] = []
+    originals: list[str] = []
+    no_backup: list[str] = []
     dirs: set[Path] = set()
-    for rel in m.get("files", []):
-        if rel in shared:
-            kept.append(rel)
+
+    def forget_dirs(f: Path) -> None:
+        d = f.parent
+        while d != library and library in d.parents:
+            dirs.add(d)
+            d = d.parent
+
+    for rel, record in manifest_entries(m).items():
+        heir_found = False
+        for other_path, o, entries in others:
+            other_record = entries.get(rel)
+            if other_record is None:
+                continue
+            heir = _inherit(record, other_record, o.get("slug") or other_path.stem, rel)
+            if heir is not None:
+                entries[rel] = heir
+                changed.add(other_path)
+                heir_found = True
+                break
+        if heir_found:
+            shared.append(rel)
             continue
+        kind = record.get("kind")
         f = library / rel
+        current = _sha1_file(f) if f.is_file() else None
+        if kind == REPLACED:
+            backup_value = record.get("backup")
+            backup = Path(backup_value) if backup_value else None
+            has_backup = backup is not None and backup.is_file()
+            if current is None or current == record.get("sha1"):
+                if has_backup and backup is not None:
+                    _move(backup, f)
+                    restored += 1
+                elif current is not None:
+                    no_backup.append(rel)
+            else:
+                modified.append(rel)
+                if has_backup and backup is not None:
+                    beside = f.with_name(f.name + ORIGINAL_SUFFIX)
+                    _move(backup, beside)
+                    originals.append(beside.as_posix())
+            continue
+        if any(rel in entries for _, _, entries in others):
+            shared.append(rel)
+            continue
+        if kind == PREEXISTING:
+            preexisting.append(rel)
+            continue
+        if current is None:
+            continue
+        if record.get("sha1") is not None and current != record.get("sha1"):
+            modified.append(rel)
+            continue
         try:
             f.unlink()
             removed += 1
         except FileNotFoundError:
             pass
-        d = f.parent
-        while d != library and library in d.parents:
-            dirs.add(d)
-            d = d.parent
+        forget_dirs(f)
     for d in sorted(dirs, key=lambda p: len(p.parts), reverse=True):
         try:
             d.rmdir()
         except OSError:
             pass
+    for other_path, o, entries in others:
+        if other_path in changed:
+            _write_manifest(other_path, o, entries)
     if m.get("meshes_dir"):
         shutil.rmtree(m["meshes_dir"], ignore_errors=True)
+    shutil.rmtree(backups_dir(own_slug), ignore_errors=True)
     path.unlink()
-    return {"package": m.get("slug"), "removed_files": removed, "kept_shared": len(kept), "library": m["library"]}
+    return {"package": m.get("slug"), "removed_files": removed, "restored_files": restored,
+            "kept_shared": len(shared), "kept_preexisting": len(preexisting), "kept_modified": len(modified),
+            "modified_examples": modified[:10], "originals_beside": originals[:20],
+            "kept_without_backup": no_backup[:10], "library": m["library"]}

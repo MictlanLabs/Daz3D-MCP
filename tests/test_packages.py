@@ -132,3 +132,148 @@ def test_mesh_package_goes_to_imports(tmp_path, daz_home):
     assert mesh.endswith("imports/table/Table.obj")
     assert (daz_home / "imports" / "table" / "Table.mtl").is_file()
     assert (daz_home / "imports" / "table" / "textures" / "wood_diffuse.png").is_file()
+
+
+def _zip(path, files):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    return path
+
+
+LAMP = "Props/Vendor/Lamp/Lamp.duf"
+LAMP_DATA = "data/Vendor/Lamp/lamp.dsf"
+LAMP_DUF = '{"asset_info": {"type": "prop"}}'
+
+
+def test_uninstall_keeps_a_file_that_was_already_there(tmp_path, daz_home):
+    lib = tmp_path / "lib"
+    (lib / LAMP).parent.mkdir(parents=True)
+    (lib / LAMP).write_text(LAMP_DUF)
+    z = _zip(tmp_path / "lamp.zip", {LAMP: LAMP_DUF, LAMP_DATA: "{}"})
+    res = packages.install(z, lib)
+    assert (res["installed_files"], res["already_there"], res["created_files"]) == (1, 1, 1)
+    manifest = packages._read_manifest(packages.packages_dir() / "lamp.json")
+    assert manifest["preexisting"] == [LAMP] and manifest["created"] == [LAMP_DATA]
+    assert manifest["entries"][LAMP]["sha1"] and manifest["entries"][LAMP_DATA]["sha1"]
+    out = packages.uninstall("lamp")
+    assert (out["removed_files"], out["kept_preexisting"]) == (1, 1)
+    assert (lib / LAMP).read_text() == LAMP_DUF
+    assert not (lib / LAMP_DATA).exists()
+
+
+def test_uninstall_keeps_files_the_user_edited(tmp_path, daz_home):
+    lib = tmp_path / "lib"
+    z = _zip(tmp_path / "lamp.zip", {LAMP: LAMP_DUF, LAMP_DATA: "{}"})
+    packages.install(z, lib)
+    (lib / LAMP).write_text('{"asset_info": {"type": "prop"}, "edited": true}')
+    out = packages.uninstall("lamp")
+    assert (out["removed_files"], out["kept_modified"]) == (1, 1)
+    assert out["modified_examples"] == [LAMP]
+    assert "edited" in (lib / LAMP).read_text()
+
+
+def test_reinstall_does_not_overwrite_user_edits_without_overwrite(tmp_path, daz_home):
+    lib = tmp_path / "lib"
+    z = _zip(tmp_path / "lamp.zip", {LAMP: LAMP_DUF})
+    packages.install(z, lib)
+    (lib / LAMP).write_text("mine")
+    with pytest.raises(PackageError, match="overwrite=true"):
+        packages.install(z, lib)
+    assert (lib / LAMP).read_text() == "mine"
+
+
+def test_replaced_file_is_restored_on_uninstall(tmp_path, daz_home):
+    lib = tmp_path / "lib"
+    (lib / LAMP).parent.mkdir(parents=True)
+    (lib / LAMP).write_text("the user's own lamp")
+    z = _zip(tmp_path / "lamp.zip", {LAMP: LAMP_DUF})
+    with pytest.raises(PackageError, match="overwrite=true"):
+        packages.install(z, lib)
+    res = packages.install(z, lib, overwrite=True)
+    assert (res["installed_files"], res["replaced_files"]) == (1, 1)
+    assert (lib / LAMP).read_text() == LAMP_DUF
+    manifest = packages._read_manifest(packages.packages_dir() / "lamp.json")
+    assert manifest["replaced"] == [LAMP]
+    again = packages.install(z, lib)
+    assert again["already_there"] == 1
+    out = packages.uninstall("lamp")
+    assert (out["restored_files"], out["removed_files"]) == (1, 0)
+    assert (lib / LAMP).read_text() == "the user's own lamp"
+    assert not packages.backups_dir("lamp").exists()
+
+
+def test_replaced_file_edited_later_keeps_both_versions(tmp_path, daz_home):
+    lib = tmp_path / "lib"
+    (lib / LAMP).parent.mkdir(parents=True)
+    (lib / LAMP).write_text("original")
+    z = _zip(tmp_path / "lamp.zip", {LAMP: LAMP_DUF})
+    packages.install(z, lib, overwrite=True)
+    (lib / LAMP).write_text("edited after install")
+    out = packages.uninstall("lamp")
+    assert out["kept_modified"] == 1
+    assert (lib / LAMP).read_text() == "edited after install"
+    beside = lib / (LAMP + packages.ORIGINAL_SUFFIX)
+    assert out["originals_beside"] == [beside.as_posix()]
+    assert beside.read_text() == "original"
+
+
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a")])
+def test_two_packages_sharing_a_file(tmp_path, daz_home, order):
+    lib = tmp_path / "lib"
+    a = _zip(tmp_path / "a.zip", {LAMP: LAMP_DUF, "data/Vendor/A/a.dsf": "{}"})
+    b = _zip(tmp_path / "b.zip", {LAMP: LAMP_DUF, "data/Vendor/B/b.dsf": "{}"})
+    assert packages.install(a, lib)["created_files"] == 2
+    res_b = packages.install(b, lib)
+    assert (res_b["created_files"], res_b["already_there"]) == (1, 1)
+    first, second = order
+    packages.uninstall(first)
+    assert (lib / LAMP).read_text() == LAMP_DUF
+    assert not (lib / f"data/Vendor/{first.upper()}/{first}.dsf").exists()
+    packages.uninstall(second)
+    assert not (lib / LAMP).exists()
+    assert not (lib / "Props").exists() and not (lib / "data").exists()
+
+
+def test_shared_file_replaced_by_a_second_package(tmp_path, daz_home):
+    lib = tmp_path / "lib"
+    a = _zip(tmp_path / "a.zip", {LAMP: LAMP_DUF})
+    b = _zip(tmp_path / "b.zip", {LAMP: "lamp v2"})
+    packages.install(a, lib)
+    packages.install(b, lib, overwrite=True)
+    out = packages.uninstall("b")
+    assert out["restored_files"] == 1
+    assert (lib / LAMP).read_text() == LAMP_DUF
+    packages.uninstall("a")
+    assert not (lib / LAMP).exists()
+
+
+def test_first_package_uninstalled_while_second_replaced_its_file(tmp_path, daz_home):
+    lib = tmp_path / "lib"
+    (lib / LAMP).parent.mkdir(parents=True)
+    (lib / LAMP).write_text("user lamp")
+    a = _zip(tmp_path / "a.zip", {LAMP: LAMP_DUF})
+    b = _zip(tmp_path / "b.zip", {LAMP: "lamp v2"})
+    packages.install(a, lib, overwrite=True)
+    packages.install(b, lib, overwrite=True)
+    packages.uninstall("a")
+    assert (lib / LAMP).read_text() == "lamp v2"
+    packages.uninstall("b")
+    assert (lib / LAMP).read_text() == "user lamp"
+    assert not packages.backups_dir("a").exists() and not packages.backups_dir("b").exists()
+
+
+def test_old_manifests_keep_files_that_were_not_written(tmp_path, daz_home):
+    import json
+    lib = tmp_path / "lib"
+    (lib / LAMP).parent.mkdir(parents=True)
+    (lib / LAMP).write_text(LAMP_DUF)
+    (lib / LAMP_DATA).parent.mkdir(parents=True)
+    (lib / LAMP_DATA).write_text("{}")
+    packages.packages_dir().mkdir(parents=True, exist_ok=True)
+    (packages.packages_dir() / "old.json").write_text(json.dumps({
+        "name": "old", "slug": "old", "library": str(lib), "files": [LAMP, LAMP_DATA], "written": [LAMP_DATA]}))
+    out = packages.uninstall("old")
+    assert (out["removed_files"], out["kept_preexisting"]) == (1, 1)
+    assert (lib / LAMP).is_file() and not (lib / LAMP_DATA).exists()

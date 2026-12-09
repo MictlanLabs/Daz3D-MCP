@@ -12,6 +12,13 @@ noted below when it changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- `package_uninstall` could delete a file that was in the library before the package: the record mixed files the install wrote with identical files it found already there. The record now keeps, for each file, whether the package created it, found it already there or replaced it (`overwrite=true`), with its SHA-1. Uninstalling deletes only created files nobody changed since, keeps files that were already there and files the user edited (`kept_modified`), and puts back the earlier version of replaced files (kept in `~/.daz3d-mcp/packages/backups/`; when the user also edited the file, the earlier version is left beside it as `<name>.dazmcp-original`). When two packages share a file, the one that stays takes it over, so the file goes with the last of them. Records written by older versions still work: files they did not write are kept. A reinstall no longer overwrites a package file the user edited unless `overwrite=true`.
+- `render_animation` and `render_shots` counted any existing file as finished when resuming, even an empty (0 byte) or cut image. Each output is now checked (a complete PNG or JPEG) after rendering and recorded in `render-manifest.json` in the output folder, written after every image, with the saved scene (file and contents), camera and render settings it was made with; `render_shots` also records the beat (faces, gazes and shot carried over from earlier beats) and the camera framing. Resuming keeps only recorded images that still match and renders the missing, broken or out-of-date ones again (`redone_broken`, `redone_out_of_date`). A render that reports success but leaves an empty or cut file now fails instead of being kept. Images rendered by an older version are not recorded, so they are rendered once more. Unsaved scene changes cannot be detected: save the scene, or use another `out_dir`.
+- `content_search` with `kind` could return an empty page with `more=true` and the same `next_offset` forever: the page stops after 3,000 header reads, but the cursor only counted results. `offset` and `next_offset` now count the files looked at, so every page moves forward even when none of them matched. A page can come back empty with `more=true`; pass `next_offset` until `more` is false.
+- Errors from Daz Studio lost their details on the way to the agent: only the code and the hint reached the reply. Tool errors now keep them as structured content (`error.code`, `message`, `hint`, `candidates`, `details`) and in the text (`Did you mean: ...?` and `Details: {...}`) for clients that only read text. A node that is not found (`requireNode`) lists similar labels as `candidates`.
+
 ## [1.0.3] - 2026-11-16
 
 ### Fixed

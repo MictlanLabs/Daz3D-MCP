@@ -1150,7 +1150,9 @@ var renderMgr = {
 	doRender: function () {
 		if (state.render.toId !== DzRenderOptions.DirectToFile || !state.render.filename) { return false; }
 		var cam = viewport3d.getCamera();
-		fs.writeFileSync(state.render.filename, PNG);
+		var emptyFrame = process.env.DAZMCP_FAKE_EMPTY_RENDER_FRAME;
+		var empty = emptyFrame !== undefined && String(Scene.getFrame()) === emptyFrame;
+		fs.writeFileSync(state.render.filename, empty ? Buffer.alloc(0) : PNG);
 		state.renders.push({
 			file: state.render.filename,
 			camera: cam ? cam.getLabel() : null,
@@ -1336,6 +1338,7 @@ global.DzFile = function (p) {
 	this.write = function (s) { buf += s; return s.length; };
 	this.close = function () { fs.writeFileSync(p, buf); };
 	this.rename = function (n) { fs.renameSync(p, n); p = n; return true; };
+	this.remove = function () { try { fs.unlinkSync(p); return true; } catch (e) { return false; } };
 };
 global.DzFile.WriteOnly = 2;
 
