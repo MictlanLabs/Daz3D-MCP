@@ -12,6 +12,8 @@ noted below when it changes.
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-09
+
 ### Fixed
 
 - `package_uninstall` could delete a file that was in the library before the package: the record mixed files the install wrote with identical files it found already there. The record now keeps, for each file, whether the package created it, found it already there or replaced it (`overwrite=true`), with its SHA-1. Uninstalling deletes only created files nobody changed since, keeps files that were already there and files the user edited (`kept_modified`), and puts back the earlier version of replaced files (kept in `~/.daz3d-mcp/packages/backups/`; when the user also edited the file, the earlier version is left beside it as `<name>.dazmcp-original`). When two packages share a file, the one that stays takes it over, so the file goes with the last of them. Records written by older versions still work: files they did not write are kept. A reinstall no longer overwrites a package file the user edited unless `overwrite=true`.
@@ -208,7 +210,8 @@ plugin on the GitHub release.
 - First MCP server, bridge plugin, scene tools, `setup`, `install` and `doctor`
   commands.
 
-[Unreleased]: https://github.com/MictlanLabs/Daz3D-MCP/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/MictlanLabs/Daz3D-MCP/compare/v1.0.4...HEAD
+[1.0.4]: https://github.com/MictlanLabs/Daz3D-MCP/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/MictlanLabs/Daz3D-MCP/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/MictlanLabs/Daz3D-MCP/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/MictlanLabs/Daz3D-MCP/compare/v1.0.0...v1.0.1
