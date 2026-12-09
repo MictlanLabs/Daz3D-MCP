@@ -43,6 +43,7 @@ class Settings:
     # "button": label to press, "check": [check box labels]}.
     # Example: [{"match": "outside the limits", "button": "Turn Limits Off"}]
     dialog_rules: list = field(default_factory=list)
+    record_usage: bool = True
     extra: dict = field(default_factory=dict)
 
     @property
@@ -85,6 +86,11 @@ def load_settings() -> Settings:
         settings.daz_executable = os.environ["DAZ3D_MCP_DAZ_EXECUTABLE"]
     if os.environ.get("DAZ3D_MCP_RENDER_TIMEOUT"):
         settings.render_timeout = float(os.environ["DAZ3D_MCP_RENDER_TIMEOUT"])
+    usage = os.environ.get("DAZ3D_MCP_RECORD_USAGE", "").strip().lower()
+    if usage in _TRUE:
+        settings.record_usage = True
+    elif usage in _FALSE:
+        settings.record_usage = False
     if os.environ.get("DAZ3D_MCP_TIMEOUT"):
         settings.timeout = float(os.environ["DAZ3D_MCP_TIMEOUT"])
     return settings

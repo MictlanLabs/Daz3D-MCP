@@ -199,7 +199,7 @@ configuración, el token y el índice de contenido.
 | --- | --- |
 | `daz_status` | Comprueba la conexión; versión de Daz y escena abierta |
 | `daz_dialog` | Ve y contesta las ventanas emergentes en las que Daz se detiene (¿sobrescribir?, ¿reemplazar?); requiere el plugin 0.2+ |
-| `scene_info` | Figuras, ropa, props, cámaras y luces con posición, rotación y tamaño |
+| `scene_info` | Figuras, ropa, props, cámaras y luces con posición, rotación y tamaño; cada nodo tiene una referencia (`#id`) y una ruta (`Figura/Prenda`) que todas las herramientas aceptan en lugar de la etiqueta |
 | `scene_new` | Vacía la escena (no pierde cambios sin guardar salvo que se pida) |
 | `scene_open` | Abre o fusiona una escena `.duf` |
 | `scene_save` | Guarda en `.duf` (no sobrescribe otro archivo salvo que se pida) |
@@ -246,6 +246,7 @@ configuración, el token y el índice de contenido.
 | `render_shots` | Renderiza una conversación como serie de planos (caras, miradas y cámara por línea) para novelas visuales |
 | `render_cull` | Deja fuera del render lo que la cámara no ve (fuera de cuadro, detrás de ella, ropa bajo otra ropa) y conserva lo que aún afecta a la luz; `cull=true` en `render`, `render_shots` y `render_animation` lo hace por plano |
 | `render_animation` | Renderiza cada cuadro de la animación y los une en un MP4 o GIF; un render detenido sigue donde se quedó y rehace los cuadros vacíos, cortados o desactualizados |
+| `render_job_status` / `render_job_stop` | Sigue un trabajo de `render_animation` o `render_shots`, también desde otro agente, y lo detiene al terminar la imagen en curso |
 | `run_script` | Ejecuta DazScript para todo lo demás (se puede desactivar) |
 | `daz_guide` | Devuelve las skills como texto para agentes sin soporte de skills |
 
@@ -258,6 +259,20 @@ O: *"Instala ~/Downloads/chaqueta.zip, viste a Ana con ella, luego importa
 ~/Downloads/capa.fbx y conviértela en ropa que la siga."*
 O: *"Haz que Ana camine cuatro pasos hacia la cámara y luego pon en Leo
 ~/Downloads/Dancing.fbx de Mixamo desde el frame 60."*
+
+Nodos: una etiqueta sirve mientras sea única. Si dos nodos la comparten (dos
+figuras con la misma camisa), la llamada falla con `ambiguous` y lista cada nodo
+con su referencia, ruta, padre y figura; pasa la referencia (`#12`) o la ruta
+(`Andrea/Shirt`). Una referencia sigue al nodo aunque se renombre, hasta que se
+reemplace la escena o se cierre Daz Studio.
+
+Renders largos: `render_animation` y `render_shots` corren como un trabajo con
+identificador (en los mensajes de progreso y en el resultado), guardado en
+`~/.daz3d-mcp/jobs/`. Mientras corre, las llamadas que moverían su cámara o
+reemplazarían su escena (`scene_open`, `scene_new`, `render`,
+`render_settings`, `camera_shot`, `render_cull`) fallan con
+`render_job_running`. `render_job_stop`, o `daz3d-mcp jobs --stop`, lo termina
+al acabar el cuadro o plano en curso; un render de Iray ya iniciado no se corta.
 
 La búsqueda de contenido corre en el servidor MCP sobre un índice de los
 archivos de la biblioteca (`~/.daz3d-mcp/content-index.json`, se reconstruye
@@ -281,6 +296,7 @@ Daz Studio.
 | `content_index_max_age_hours` | `24` | Cada cuánto se reconstruye el índice de contenido |
 | `install_library` | `~/Documents/DAZ 3D/Third Party Library` | Dónde instala `package_install` los paquetes |
 | `max_package_gb` | `20` | Paquete más grande (descomprimido) que acepta `package_install` |
+| `record_usage` | `true` | Anota cada llamada (nombre, nombres de argumentos, segundos, código de error; nunca valores) en `~/.daz3d-mcp/usage/` para `daz3d-mcp usage` |
 | `dialog_rules` | `[]` | Respuestas a diálogos de Daz dadas de antemano, p. ej. `[{"match": "outside the limits", "button": "Turn Limits Off"}]` (plugin 0.2+) |
 | `rotation_convention` | medida | Cómo gira Daz los huesos; el primer `anim_import` la mide y la guarda en `~/.daz3d-mcp/animation.json` |
 
@@ -296,6 +312,8 @@ ejecutes tú; pon `allow_run_script` en `false` si no lo quieres.
 ```bash
 uv run --group dev pytest            # pruebas de Python y DazScript (Node.js ejecuta los scripts contra un Daz simulado)
 npm install --prefix tests/fake_daz  # una vez, para revisar la sintaxis ES5
+uv run daz3d-mcp catalog             # tamaño del catálogo de herramientas que recibe un agente
+uv run daz3d-mcp usage --days 7      # llamadas, errores, reintentos y uso de run_script anotados por el servidor
 ```
 
 Compilar el puente: ver [bridge/README.md](https://github.com/MictlanLabs/Daz3D-MCP/blob/main/bridge/README.md).

@@ -10,7 +10,7 @@ writes the file.
 
 from __future__ import annotations
 
-import json
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,7 +20,10 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from daz3d_mcp.jobs import JobStore
 from daz3d_mcp.paths import config_dir
+from daz3d_mcp.state_files import read_json_object, remove_file, write_json_atomic
+from daz3d_mcp.transport import read_bridge_info
 
 CHANGES_SCENE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 
@@ -41,66 +44,122 @@ def sample_frames(start: int, end: int, samples: int) -> list[int]:
     return sorted({start + round(i * (count - 1) / (samples - 1)) for i in range(samples)})
 
 
-class Culler:
-    """Hides and restores nodes for a render, and remembers what it hid."""
+RECORD_VERSION = 2
+DAZ_RESTARTED = "daz_restarted"
+SCENE_CHANGED = "scene_changed"
 
-    def __init__(self, call: Call, record_path: Path | None = None) -> None:
+
+def current_daz_session() -> str | None:
+    info = read_bridge_info()
+    if info is None or info.pid is None:
+        return None
+    return f"{info.pid}:{info.port}"
+
+
+def _labels(entries: list[dict[str, object]]) -> list[str]:
+    return [str(e.get("label") or e.get("id")) for e in entries]
+
+
+class Culler:
+
+    def __init__(self, call: Call, record_path: Path | None = None,
+                 daz_session: Callable[[], str | None] | None = None) -> None:
         self.call = call
         self.path = record_path or config_dir() / "cull-active.json"
+        self.orphan_path = self.path.with_name("cull-orphaned.json")
+        self.daz_session = daz_session or current_daz_session
 
-    # ---------------------------------------------------------- record --
     def active(self) -> dict | None:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        data = read_json_object(self.path)
+        if not data or not isinstance(data.get("nodes"), list) or not data["nodes"]:
             return None
-        return data if data.get("nodes") else None
+        return data
 
     def _write(self, record: dict | None) -> None:
         if not record or not record.get("nodes"):
-            try:
-                self.path.unlink()
-            except OSError:
-                pass
+            remove_file(self.path)
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(record, indent=1, ensure_ascii=False), encoding="utf-8")
+        write_json_atomic(self.path, record)
 
     def forget(self) -> None:
-        """The scene was replaced: the record no longer means anything."""
         self._write(None)
 
-    # --------------------------------------------------------- actions --
+    def _set_aside(self, record: dict, reason: str) -> dict:
+        write_json_atomic(self.orphan_path, dict(record, set_aside=reason,
+                                                 set_aside_time=time.strftime("%Y-%m-%d %H:%M:%S")))
+        self._write(None)
+        why = ("Daz Studio was restarted" if reason == DAZ_RESTARTED
+               else "the scene in Daz Studio is not the one the cull was made in")
+        return {"restored": [], "missing": [], "skipped": reason, "orphaned": _labels(record["nodes"]),
+                "camera": record.get("camera"),
+                "note": f"Nothing was changed: {why}. The record was moved to {self.orphan_path.name}. If that "
+                        "scene was saved from Daz Studio while these nodes were out of the render, open it and "
+                        "switch their Visible in Render back on."}
+
+    def _session_changed(self, record: dict) -> bool:
+        then = record.get("daz_session")
+        now = self.daz_session()
+        return bool(then and now and then != now)
+
+    async def _put_back(self, record: dict) -> tuple[dict, list[dict[str, object]]]:
+        if self._session_changed(record):
+            return self._set_aside(record, DAZ_RESTARTED), []
+        res = await self.call("render_cull", {"action": "set", "ids": record["nodes"], "visible": True})
+        matched = [e for e in record["nodes"] if str(e.get("id")) in {str(i) for i in res.get("matched_ids", [])}]
+        if not matched:
+            return self._set_aside(record, SCENE_CHANGED), []
+        self._write(None)
+        out = {"restored": res.get("changed", []), "missing": res.get("missing", []),
+               "camera": record.get("camera")}
+        if res.get("mismatched"):
+            out["mismatched"] = res["mismatched"]
+        return out, matched
+
+    def _record(self, result: dict, ids: list[dict[str, object]]) -> dict:
+        scene = result.get("scene") if isinstance(result.get("scene"), dict) else {}
+        return {"version": RECORD_VERSION, "daz_session": self.daz_session(),
+                "scene": {"filename": scene.get("filename")}, "camera": result.get("camera"),
+                "frames": result.get("frames"), "nodes": ids, "owner_pid": os.getpid(),
+                "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+
     async def check(self, args: dict) -> dict:
         return await self.call("render_cull", dict(args, action="check"))
 
     async def hide(self, args: dict) -> dict:
-        """Restores an earlier cull, then hides what this camera does not see."""
         restored = await self.restore()
         result = await self.call("render_cull", dict(args, action="hide"))
         ids = result.pop("hidden_ids", [])
-        self._write({"camera": result.get("camera"), "frames": result.get("frames"), "nodes": ids,
-                     "time": time.strftime("%Y-%m-%d %H:%M:%S")})
+        self._write(self._record(result, ids))
+        result.pop("scene", None)
         if restored.get("restored"):
             result["restored_first"] = len(restored["restored"])
+        if restored.get("skipped"):
+            result["earlier_cull"] = {k: restored[k] for k in ("skipped", "orphaned", "note")}
         return result
 
     async def restore(self) -> dict:
         record = self.active()
         if not record:
             return {"restored": [], "missing": []}
-        res = await self.call("render_cull", {"action": "set", "ids": record["nodes"], "visible": True})
-        self._write(None)
-        return {"restored": res.get("changed", []), "missing": res.get("missing", []),
-                "camera": record.get("camera")}
+        out, _ = await self._put_back(record)
+        return out
+
+    async def lift_for_save(self) -> tuple[dict, dict | None]:
+        record = self.active()
+        if not record:
+            return {"restored": [], "missing": []}, None
+        out, matched = await self._put_back(record)
+        if not matched:
+            return out, None
+        return out, dict(record, nodes=matched)
 
     async def reapply(self, record: dict) -> None:
-        await self.call("render_cull", {"action": "set", "ids": record["nodes"], "visible": False})
-        self._write(record)
+        res = await self.call("render_cull", {"action": "set", "ids": record["nodes"], "visible": False})
+        kept = {str(i) for i in res.get("matched_ids", [])}
+        self._write(dict(record, nodes=[e for e in record["nodes"] if str(e.get("id")) in kept]))
 
     @asynccontextmanager
     async def during(self, enabled: bool, args: dict) -> AsyncIterator[dict | None]:
-        """Hides for one render and always restores afterwards."""
         if not enabled:
             yield None
             return
@@ -127,8 +186,9 @@ def cull_args(camera: str | None, frames: list[int] | None, keep: list[str] | No
     return {k: v for k, v in {"camera": camera, "frames": frames, "keep": keep}.items() if v is not None}
 
 
-def register(mcp: FastMCP, call: Call) -> Culler:
+def register(mcp: FastMCP, call: Call, job_store: JobStore | None = None) -> Culler:
     culler = Culler(call)
+    store = job_store or JobStore()
 
     @mcp.tool(annotations=CHANGES_SCENE)
     async def render_cull(
@@ -168,6 +228,8 @@ def register(mcp: FastMCP, call: Call) -> Culler:
         that still matter off screen: walls and ceilings that hold light in, things between a light
         and the subject, things close to it, lamps that glow, and everything when a mirror is in
         view. render, render_shots and render_animation do this per shot with cull=true."""
+        if action != "check":
+            store.ensure_idle(f"render_cull {action}")
         if action == "restore":
             return await culler.restore()
         frames: list[int] | None = None

@@ -51,6 +51,13 @@ If `daz_status` fails, tell the user to open Daz Studio and run
   user sees in the Scene pane), internal `name`, `type`, `parent`, world
   position, local rotation in degrees and bounding box. Use labels when you talk
   to the user and when tools ask for a node.
+- **Refs and paths:** each node also has a `ref` (`#12`) and a `path`
+  (`Andrea/Shirt`). Any tool that asks for a node takes them in place of a
+  label. A ref keeps pointing at the node after a rename, until the scene is
+  replaced or Daz Studio closes, so read `scene_info` again after that. Labels
+  can repeat (two figures wearing the same shirt): `shared_labels` lists them,
+  and a call with a shared label fails with `ambiguous` and lists each match
+  with its ref and path. Pick the right one and pass its ref; never guess.
 - **Node types** reported by `scene_info`:
   - `figure`: a rigged figure such as a Genesis 9 character. Its bones are
     hidden unless you ask for `include_bones=true`.

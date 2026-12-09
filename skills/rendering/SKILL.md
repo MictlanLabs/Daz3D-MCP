@@ -58,6 +58,12 @@ frames only). It uses ffmpeg from PATH or the one Daz Studio ships.
   about 10 minutes.
 - **Test first:** a few frames spread over the range (`step=10`, small size,
   `max_time=10`) to check light, framing and motion. Then the final render.
+- **Jobs:** `render_animation` and `render_shots` run as a job (`job_id` in
+  the progress and the result). `render_job_status` shows it from any client;
+  `render_job_stop` ends it after the frame or shot in progress, and the same
+  call with the same `out_dir` resumes. While it runs, tools that would move
+  its camera or replace its scene fail with `render_job_running`: wait, or ask
+  the user before stopping it.
 - **Noise flickers** between frames more than it shows in a still: give each
   frame enough samples, or accept a little grain.
 - **Stopped or failed half way:** call it again with the same `out_dir`; it

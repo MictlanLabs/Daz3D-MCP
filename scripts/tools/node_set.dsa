@@ -62,7 +62,9 @@ function dazmcpTool(args) {
 	if (args.select === true) { DazMcp.selectOnly(node); }
 
 	var out = DazMcp.transformOf(node);
+	out.ref = DazMcp.refOf(node);
 	out.label = node.getLabel();
+	out.path = DazMcp.pathOf(node);
 	out.visible = node.isVisible();
 	out.parent = node.getNodeParent() ? node.getNodeParent().getLabel() : null;
 	out.position_ws = DazMcp.vec(node.getWSPos());

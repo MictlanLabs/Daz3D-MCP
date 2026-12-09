@@ -10,6 +10,8 @@ ERROR_HINTS = {
     "unsaved_changes": "Ask the user whether to save first (scene_save) or pass discard_changes=true.",
     "not_found": "Check the path or label; scene_info lists what is in the scene.",
     "script_error": "Read the message and line; DazScript is ES5-style JavaScript.",
+    "ambiguous": "Several nodes match: pass the ref (#id) or the path (Figure/Item) of the one you mean; "
+                 "scene_info lists both.",
 }
 
 

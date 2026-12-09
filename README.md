@@ -197,7 +197,7 @@ settings, token and content index.
 | --- | --- |
 | `daz_status` | Checks the connection; Daz version and open scene |
 | `daz_dialog` | Sees and answers pop-up dialogs Daz stops on (overwrite?, replace?); needs plugin 0.2+ |
-| `scene_info` | Figures, clothing, props, cameras and lights with position, rotation, size |
+| `scene_info` | Figures, clothing, props, cameras and lights with position, rotation, size; each node has a ref (`#id`) and a path (`Figure/Item`) that every tool accepts in place of a label |
 | `scene_new` | Clears the scene (refuses to lose unsaved work unless told) |
 | `scene_open` | Opens or merges a `.duf` scene |
 | `scene_save` | Saves as `.duf` (never overwrites another file unless told) |
@@ -244,6 +244,7 @@ settings, token and content index.
 | `render_shots` | Renders a conversation as a series of shots (faces, gazes and camera per line) for visual novels |
 | `render_cull` | Leaves out of the render what a camera cannot see (out of frame, behind it, clothing under clothing), keeping what still shapes the light; `cull=true` on `render`, `render_shots` and `render_animation` does it per shot |
 | `render_animation` | Renders every frame of the animation and joins them into an MP4 or GIF; a stopped render continues where it left off, redoing empty, cut or out-of-date frames |
+| `render_job_status` / `render_job_stop` | Follows a `render_animation` or `render_shots` job, also from another agent, and stops it after the image in progress |
 | `run_script` | Runs DazScript for anything else (can be disabled) |
 | `daz_guide` | Returns the skills as text for agents without skills support |
 
@@ -256,6 +257,20 @@ Or: *"Install ~/Downloads/jacket.zip, dress Ana with it, then import
 ~/Downloads/cape.fbx and make it clothing that follows her."*
 Or: *"Make Ana walk four steps toward the camera, then put
 ~/Downloads/Dancing.fbx from Mixamo on Leo starting at frame 60."*
+
+Nodes: a label works while it is unique. When two nodes share one (two figures
+wearing the same shirt), the call fails with `ambiguous` and lists each node with
+its ref, path, parent and figure; pass the ref (`#12`) or the path
+(`Andrea/Shirt`). A ref follows the node through renames until the scene is
+replaced or Daz Studio closes.
+
+Long renders: `render_animation` and `render_shots` run as a job with an id
+(in the progress messages and the result), kept in `~/.daz3d-mcp/jobs/`. While
+it runs, other calls that would move its camera or replace its scene
+(`scene_open`, `scene_new`, `render`, `render_settings`, `camera_shot`,
+`render_cull`) fail with `render_job_running`. `render_job_stop`, or
+`daz3d-mcp jobs --stop`, ends it after the frame or shot in progress; an Iray
+render already running is not cut short.
 
 Content search runs in the MCP server on an index of the library files
 (`~/.daz3d-mcp/content-index.json`, rebuilt every 24 hours or with
@@ -278,6 +293,7 @@ Content search runs in the MCP server on an index of the library files
 | `content_index_max_age_hours` | `24` | When to rebuild the content index |
 | `install_library` | `~/Documents/DAZ 3D/Third Party Library` | Where `package_install` puts packages |
 | `max_package_gb` | `20` | Largest package (unpacked) `package_install` accepts |
+| `record_usage` | `true` | Write each tool call (name, argument names, seconds, error code; never values) to `~/.daz3d-mcp/usage/` for `daz3d-mcp usage` |
 | `dialog_rules` | `[]` | Answers to Daz dialogs given in advance, e.g. `[{"match": "outside the limits", "button": "Turn Limits Off"}]` (plugin 0.2+) |
 | `rotation_convention` | measured | How Daz turns bones; the first `anim_import` measures it and caches it in `~/.daz3d-mcp/animation.json` |
 
@@ -293,6 +309,8 @@ set `allow_run_script` to `false` if you do not want that.
 ```bash
 uv run --group dev pytest            # Python + DazScript tests (Node.js runs the scripts against a fake Daz)
 npm install --prefix tests/fake_daz  # once, for the ES5 syntax checks
+uv run daz3d-mcp catalog             # size of the tool catalog agents receive
+uv run daz3d-mcp usage --days 7      # calls, errors, retries and run_script use recorded by the server
 ```
 
 Building the bridge: see [bridge/README.md](https://github.com/MictlanLabs/Daz3D-MCP/blob/main/bridge/README.md).

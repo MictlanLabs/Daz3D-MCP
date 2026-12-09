@@ -14,7 +14,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, ContentBlock, ToolAnnotations
 from pydantic import Field
 
-from daz3d_mcp import __version__, anim_tools, asset_tools, cull_tools, scene_tools
+from daz3d_mcp import __version__, anim_tools, asset_tools, cull_tools, jobs, scene_tools, usage
 from daz3d_mcp.client import DazClient
 from daz3d_mcp.errors import DazToolError, error_result, find_daz_error
 from daz3d_mcp.paths import config_dir
@@ -25,6 +25,9 @@ INSTRUCTIONS = """\
 Tools to control a running Daz Studio (3D characters and scenes).
 Start with daz_status, then scene_info to learn what is in the scene, and
 viewport_capture to look at it. Units are centimeters and Y is up.
+Every node argument takes a label, a ref from scene_info (#id, kept through
+renames for this Daz session and scene) or a path such as Figure/Item. When two
+nodes share a label the call fails with ambiguous and lists both: pass a ref.
 Never discard unsaved work without asking the user.
 If a call fails with dialog_open, Daz Studio stopped on a pop-up dialog: read
 its text and buttons and answer it with daz_dialog; the call then finishes.
@@ -38,6 +41,8 @@ light_create and environment_set set up the shot; render makes the final image.
 Dialogue scenes (visual novels): camera_shot frames a close-up, over the shoulder
 or two shot on a face, on one side of the line between the two speakers;
 render_shots renders a whole conversation, one image per line.
+render_animation and render_shots run as a job: render_job_status follows it
+(also from another client) and render_job_stop ends it after the current image.
 Clothes from another Genesis generation: answer each Auto-Fit dialog with Accept
 (an outfit asks once per piece), then wearable_refit(figure, fix=true) rebuilds
 pieces left unconverted and repairs shoes that ended up misplaced.
@@ -88,19 +93,36 @@ def create_server(client: DazClient | None = None) -> FastMCP:
         except DazError as exc:
             raise DazToolError(exc) from exc
 
+    usage_log = usage.UsageLog()
+
+    def note_usage(name: str, seconds: float, error: str | None, arguments: dict[str, object]) -> None:
+        if get_client().settings.record_usage:
+            usage_log.record(name, seconds, error is None, error, arguments.keys())
+
     async def call_tool_keeping_details(name: str, arguments: dict[str, object]
                                         ) -> Sequence[ContentBlock] | dict[str, object] | CallToolResult:
+        started = time.monotonic()
+        error: str | None = None
         try:
             return await mcp.call_tool(name, arguments)
         except ToolError as exc:
             found = find_daz_error(exc)
             if found is None:
+                error = "tool_error"
                 raise
+            error = found.code
             return error_result(str(exc), found)
+        except Exception as exc:
+            error = type(exc).__name__
+            raise
+        finally:
+            note_usage(name, time.monotonic() - started, error, arguments or {})
 
     mcp._mcp_server.call_tool(validate_input=False)(call_tool_keeping_details)
 
-    culler = cull_tools.register(mcp, call)
+    job_store = jobs.JobStore()
+    culler = cull_tools.register(mcp, call, job_store)
+    jobs.register(mcp, job_store)
 
     # ------------------------------------------------------------ session --
     @mcp.tool(annotations=READ_ONLY)
@@ -184,7 +206,10 @@ def create_server(client: DazClient | None = None) -> FastMCP:
         max_nodes: Annotated[int, Field(ge=1, le=2000, description="Maximum nodes to list.")] = 200,
     ) -> dict:
         """Describes the open scene: file, frames, and every figure, prop, camera and light with
-        its parent, world position (cm), rotation (degrees), scale and bounding box."""
+        its parent, world position (cm), rotation (degrees), scale and bounding box. Each node has a ref
+        (#id) that other tools accept in place of its label and that survives renames until the scene
+        or Daz Studio is closed, and a path (Figure/Item); shared_labels lists labels used by more than
+        one node, with their refs."""
         return await call(
             "scene_info",
             {"include_bones": include_bones, "include_hidden": include_hidden, "max_nodes": max_nodes},
@@ -195,6 +220,7 @@ def create_server(client: DazClient | None = None) -> FastMCP:
         discard_changes: Annotated[bool, Field(description="Allow clearing a scene with unsaved changes.")] = False,
     ) -> dict:
         """Clears the scene. Fails on unsaved changes unless discard_changes is true; ask the user first."""
+        job_store.ensure_idle("scene_new")
         result = await call("scene_new", {"discard_changes": discard_changes})
         culler.forget()
         return result
@@ -206,6 +232,7 @@ def create_server(client: DazClient | None = None) -> FastMCP:
         discard_changes: Annotated[bool, Field(description="Allow replacing a scene with unsaved changes.")] = False,
     ) -> dict:
         """Opens a Daz scene (.duf), or merges it into the current one."""
+        job_store.ensure_idle("scene_open")
         result = await call("scene_open", {"path": _daz_path(path), "merge": merge,
                                            "discard_changes": discard_changes})
         if not merge:
@@ -222,10 +249,13 @@ def create_server(client: DazClient | None = None) -> FastMCP:
         args: dict = {"overwrite": overwrite}
         if path:
             args["path"] = _daz_path(path)
-        record = culler.active()
-        if not record:
+        if not culler.active():
             return await call("scene_save", args)
-        await culler.restore()
+        lifted, record = await culler.lift_for_save()
+        if record is None:
+            result = await call("scene_save", args)
+            result["render_cull"] = {k: lifted[k] for k in ("skipped", "orphaned", "note") if k in lifted}
+            return result
         try:
             result = await call("scene_save", args)
         finally:
@@ -290,7 +320,7 @@ def create_server(client: DazClient | None = None) -> FastMCP:
             raise ToolError(f"No guide named {topic!r}. Call daz_guide without a topic to list them.")
         return skill.body
 
-    forget_index = scene_tools.register(mcp, call, get_client, culler)
+    forget_index = scene_tools.register(mcp, call, get_client, culler, job_store)
     asset_tools.register(mcp, call, get_client, forget_index)
     anim_tools.register(mcp, call, get_client)
 

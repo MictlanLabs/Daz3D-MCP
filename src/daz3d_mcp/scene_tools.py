@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from daz3d_mcp.client import DazClient
 from daz3d_mcp.content import KINDS, ContentIndex, thumbnail_of
-from daz3d_mcp import cull_tools, refit, render_outputs, video
+from daz3d_mcp import cull_tools, jobs, refit, render_outputs, video
 from daz3d_mcp.paths import config_dir
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -94,10 +94,12 @@ def _clean(**kwargs) -> dict:
 
 
 def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
-             culler: cull_tools.Culler | None = None) -> Callable[[], None]:
+             culler: cull_tools.Culler | None = None,
+             job_store: jobs.JobStore | None = None) -> Callable[[], None]:
     """Adds the tools; returns a function that forgets the cached libraries and index."""
     state: dict[str, Any] = {"libraries": None, "index": None, "wearables": []}
     culls = culler or cull_tools.Culler(call)
+    job_store = job_store or jobs.JobStore()
 
     def forget() -> None:
         state["libraries"] = None
@@ -658,6 +660,7 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
         two shot...), aimed and sized from the face itself, on a consistent side of the line to the
         person they talk to, so shots and reverse shots cut together. In a room it keeps the camera in
         front of the walls (wall_cm, pulled_in_cm). Reports heads in the way."""
+        job_store.ensure_idle("camera_shot")
         return await call("camera_shot", _clean(subject=subject, shot=shot, partner=partner, side=side, angle=angle,
                                                 height=height, focal_length=focal_length, lead_room=lead_room,
                                                 max_distance=max_distance, avoid_walls=avoid_walls, camera=camera,
@@ -758,6 +761,8 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
         """Reads the render settings (renderer, size, limits, exposure) and changes the ones given.
         exposure (or "Exposure Value" in properties) is turned into the Shutter Speed Iray really uses,
         keeping F/Stop and Film ISO; changing those three keeps Exposure Value in step."""
+        if any(v is not None for v in (width, height, max_samples, max_time, quality, exposure, properties)):
+            job_store.ensure_idle("render_settings")
         return await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
                                                     max_time=max_time, quality=quality, exposure=exposure,
                                                     properties=properties))
@@ -782,6 +787,7 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
     ) -> list:
         """Renders the scene with the current renderer (Iray), waits until it is done and returns the
         image. Set max_time or max_samples so a test render does not run for long."""
+        job_store.ensure_idle("render")
         settings = get_client().settings
         if out_path:
             out = Path(_abs(out_path))
@@ -875,109 +881,127 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                 raise ToolError(f"{len(taken)} frames already exist in {folder}. Pass resume=true to keep "
                                 "them, or another out_dir.")
 
-        used = await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
-                                                    max_time=max_time, quality=quality, ensure_tonemapper=True))
-        scene = (await call("scene_info", {"max_nodes": 1, "include_hidden": False})).get("scene") or {}
-        signature = render_outputs.fingerprint({
-            "tool": "render_animation",
-            "scene": render_outputs.scene_revision(scene.get("filename")),
-            "camera": camera or scene.get("viewport_camera"),
-            "settings": render_outputs.settings_key(used),
-        })
-        outputs = render_outputs.RenderManifest(folder)
-        states = {f: outputs.status(files[f], signature=signature) for f in frames}
-        todo = [f for f in frames if states[f] != render_outputs.DONE]
-        redone = {state: sum(1 for f in todo if states[f] == state)
-                  for state in (render_outputs.BROKEN, render_outputs.STALE)}
+        with job_store.running("render_animation", folder, len(frames), {"out_dir": folder.as_posix()}) as job:
+            used = await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
+                                                        max_time=max_time, quality=quality, ensure_tonemapper=True))
+            scene = (await call("scene_info", {"max_nodes": 1, "include_hidden": False})).get("scene") or {}
+            signature = render_outputs.fingerprint({
+                "tool": "render_animation",
+                "scene": render_outputs.scene_revision(scene.get("filename")),
+                "camera": camera or scene.get("viewport_camera"),
+                "settings": render_outputs.settings_key(used),
+            })
+            outputs = render_outputs.RenderManifest(folder)
+            states = {f: outputs.status(files[f], signature=signature) for f in frames}
+            todo = [f for f in frames if states[f] != render_outputs.DONE]
+            redone = {state: sum(1 for f in todo if states[f] == state)
+                      for state in (render_outputs.BROKEN, render_outputs.STALE)}
+            job.update(done=len(frames) - len(todo), to_render=len(todo))
+            rendered = 0
+            stopped = False
 
-        n_prev = min(previews, len(frames))
-        preview_frames = sorted({frames[round(i * (len(frames) - 1) / max(n_prev - 1, 1))]
-                                 for i in range(n_prev)})
-        captures = config_dir() / "captures"
-        captures.mkdir(parents=True, exist_ok=True)
-        preview_files: dict[int, Path] = {}
+            n_prev = min(previews, len(frames))
+            preview_frames = sorted({frames[round(i * (len(frames) - 1) / max(n_prev - 1, 1))]
+                                     for i in range(n_prev)})
+            captures = config_dir() / "captures"
+            captures.mkdir(parents=True, exist_ok=True)
+            preview_files: dict[int, Path] = {}
 
-        started = time.time()
-        seconds: list[float] = []
-        cam_used = camera
-        cull_frames = cull_tools.sample_frames(frames[0], frames[-1], cull_tools.MAX_SAMPLED_FRAMES)             if len(frames) > 1 else frames
-        async with culls.during(cull and bool(todo), cull_tools.cull_args(camera, cull_frames, cull_keep)) as culled:
-            for i, f in enumerate(todo):
-                args = _clean(out_path=files[f].as_posix(), camera=camera, frame=f,
-                              overwrite=True if files[f].exists() else None)
-                if f in preview_frames:
-                    pv = captures / f"anim-preview-{int(time.time() * 1000)}-{f}.png"
-                    args.update(preview_path=pv.as_posix(), preview_size=preview_size)
-                try:
-                    res = await call("render", args, timeout=settings.render_timeout)
-                except ToolError as exc:
-                    outputs.forget(files[f])
-                    done = len(frames) - len(todo) + i
-                    raise ToolError(f"Frame {f} failed: {exc} {done} of {len(frames)} frames are in {folder}; "
-                                    "call render_animation again with this out_dir to continue.") from exc
-                problem = render_outputs.image_problem(files[f])
-                if problem is not None:
-                    outputs.forget(files[f])
-                    done = len(frames) - len(todo) + i
-                    raise ToolError(f"Frame {f} failed: Daz Studio reported it done but {files[f].name} is "
-                                    f"{problem}. {done} of {len(frames)} frames are in {folder}; call "
-                                    "render_animation again with this out_dir to continue.")
-                cam_used = res.get("camera") or cam_used
-                outputs.record(files[f], signature=signature, frame=f, camera=cam_used)
-                seconds.append(float(res.get("seconds") or 0))
-                if res.get("preview"):
-                    preview_files[f] = Path(res["preview"])
-                try:
-                    await ctx.report_progress(i + 1, len(todo), f"frame {f} ({i + 1}/{len(todo)})")
-                except Exception:  # progress is optional; not every client asks for it
-                    pass
+            started = time.time()
+            seconds: list[float] = []
+            cam_used = camera
+            cull_frames = cull_tools.sample_frames(frames[0], frames[-1], cull_tools.MAX_SAMPLED_FRAMES)             if len(frames) > 1 else frames
+            async with culls.during(cull and bool(todo), cull_tools.cull_args(camera, cull_frames, cull_keep)) as culled:
+                for i, f in enumerate(todo):
+                    if job.stop_requested():
+                        stopped = True
+                        break
+                    job.update(current={"frame": f})
+                    args = _clean(out_path=files[f].as_posix(), camera=camera, frame=f,
+                                  overwrite=True if files[f].exists() else None)
+                    if f in preview_frames:
+                        pv = captures / f"anim-preview-{int(time.time() * 1000)}-{f}.png"
+                        args.update(preview_path=pv.as_posix(), preview_size=preview_size)
+                    try:
+                        res = await call("render", args, timeout=settings.render_timeout)
+                    except ToolError as exc:
+                        outputs.forget(files[f])
+                        done = len(frames) - len(todo) + i
+                        raise ToolError(f"Frame {f} failed: {exc} {done} of {len(frames)} frames are in {folder}; "
+                                        "call render_animation again with this out_dir to continue.") from exc
+                    problem = render_outputs.image_problem(files[f])
+                    if problem is not None:
+                        outputs.forget(files[f])
+                        done = len(frames) - len(todo) + i
+                        raise ToolError(f"Frame {f} failed: Daz Studio reported it done but {files[f].name} is "
+                                        f"{problem}. {done} of {len(frames)} frames are in {folder}; call "
+                                        "render_animation again with this out_dir to continue.")
+                    cam_used = res.get("camera") or cam_used
+                    outputs.record(files[f], signature=signature, frame=f, camera=cam_used)
+                    rendered += 1
+                    job.update(done=len(frames) - len(todo) + rendered, rendered=rendered, current=None)
+                    seconds.append(float(res.get("seconds") or 0))
+                    if res.get("preview"):
+                        preview_files[f] = Path(res["preview"])
+                    try:
+                        await ctx.report_progress(i + 1, len(todo),
+                                                  f"job {job.id}: frame {f} ({i + 1}/{len(todo)})")
+                    except Exception:
+                        pass
 
-        result: dict[str, Any] = {
-            "folder": folder.as_posix(),
-            "frames": len(frames),
-            "first_frame": frames[0],
-            "last_frame": frames[-1],
-            "step": step,
-            "rendered": len(todo),
-            "kept": len(frames) - len(todo),
-            "redone_broken": redone[render_outputs.BROKEN],
-            "redone_out_of_date": redone[render_outputs.STALE],
-            "manifest": outputs.path.as_posix(),
-            "files": f"{name}_####{ext}",
-            "camera": cam_used,
-            "seconds": round(time.time() - started, 1),
-            "seconds_per_frame": round(sum(seconds) / len(seconds), 1) if seconds else None,
-            "settings": used,
-            "video": None,
-        }
-        if culled:
-            result["cull"] = cull_tools.summary(culled)
-        if video_format != "none":
-            vfps = fps or tl_fps / step
-            ffmpeg = video.find_ffmpeg(settings.extra.get("ffmpeg"))
-            if not ffmpeg:
-                result["video_error"] = ("No ffmpeg found (looked on PATH and in the Daz Studio folder). "
-                                         "Install ffmpeg or set \"ffmpeg\" in ~/.daz3d-mcp/settings.json.")
-            else:
-                out = folder / f"{name}.{video_format}"
-                try:
-                    await anyio.to_thread.run_sync(
-                        lambda: video.encode(ffmpeg, [files[f] for f in frames], out, vfps, video_format))
-                    result["video"] = out.as_posix()
-                    result["video_fps"] = round(vfps, 3)
-                    result["video_seconds"] = round(len(frames) / vfps, 2)
-                except video.VideoError as exc:
-                    result["video_error"] = str(exc)
+            result: dict[str, Any] = {
+                "job_id": job.id,
+                "folder": folder.as_posix(),
+                "frames": len(frames),
+                "first_frame": frames[0],
+                "last_frame": frames[-1],
+                "step": step,
+                "rendered": rendered,
+                "kept": len(frames) - len(todo),
+                "redone_broken": redone[render_outputs.BROKEN],
+                "redone_out_of_date": redone[render_outputs.STALE],
+                "manifest": outputs.path.as_posix(),
+                "files": f"{name}_####{ext}",
+                "camera": cam_used,
+                "seconds": round(time.time() - started, 1),
+                "seconds_per_frame": round(sum(seconds) / len(seconds), 1) if seconds else None,
+                "settings": used,
+                "video": None,
+            }
+            if culled:
+                result["cull"] = cull_tools.summary(culled)
+            if stopped:
+                result["stopped"] = True
+                result["remaining"] = len(todo) - rendered
+                result["note"] = (f"Stopped by render_job_stop after {rendered} new frames; no video was made. Call "
+                                  "render_animation again with this out_dir to render the rest.")
+                job.finish(jobs.STOPPED, rendered=rendered, remaining=len(todo) - rendered)
+            elif video_format != "none":
+                vfps = fps or tl_fps / step
+                ffmpeg = video.find_ffmpeg(settings.extra.get("ffmpeg"))
+                if not ffmpeg:
+                    result["video_error"] = ("No ffmpeg found (looked on PATH and in the Daz Studio folder). "
+                                             "Install ffmpeg or set \"ffmpeg\" in ~/.daz3d-mcp/settings.json.")
+                else:
+                    out = folder / f"{name}.{video_format}"
+                    try:
+                        await anyio.to_thread.run_sync(
+                            lambda: video.encode(ffmpeg, [files[f] for f in frames], out, vfps, video_format))
+                        result["video"] = out.as_posix()
+                        result["video_fps"] = round(vfps, 3)
+                        result["video_seconds"] = round(len(frames) / vfps, 2)
+                    except video.VideoError as exc:
+                        result["video_error"] = str(exc)
 
-        content: list = []
-        for f in preview_frames:
-            shown = preview_files.get(f) or files[f]
-            suffix = shown.suffix.lower()
-            if shown.is_file() and shown.stat().st_size <= PREVIEW_MAX_BYTES and suffix in (".png", ".jpg", ".jpeg"):
-                content.append(f"frame {f}")
-                content.append(Image(data=shown.read_bytes(), format="png" if suffix == ".png" else "jpeg"))
-        content.append(json.dumps(result))
-        return content
+            content: list = []
+            for f in preview_frames:
+                shown = preview_files.get(f) or files[f]
+                suffix = shown.suffix.lower()
+                if shown.is_file() and shown.stat().st_size <= PREVIEW_MAX_BYTES and suffix in (".png", ".jpg", ".jpeg"):
+                    content.append(f"frame {f}")
+                    content.append(Image(data=shown.read_bytes(), format="png" if suffix == ".png" else "jpeg"))
+            content.append(json.dumps(result))
+            return content
 
     @mcp.tool(annotations=CHANGES_SCENE, structured_output=False)
     async def render_shots(
@@ -1034,139 +1058,160 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                 raise ToolError(f"{len(taken)} images already exist in {folder} ({taken[0]}...). Pass "
                                 "resume=true to keep them, or another out_dir.")
 
-        used = await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
-                                                    max_time=max_time, quality=quality, ensure_tonemapper=True))
-        captures = config_dir() / "captures"
-        captures.mkdir(parents=True, exist_ok=True)
-        scene = (await call("scene_info", {"max_nodes": 1, "include_hidden": False})).get("scene") or {}
-        shared = {"tool": "render_shots", "camera": camera,
-                  "scene": render_outputs.scene_revision(scene.get("filename")),
-                  "settings": render_outputs.settings_key(used)}
-        outputs = render_outputs.RenderManifest(folder)
-        specs: list[str] = []
-        face_state: dict[str, object] = {}
-        gaze_state: dict[str, object] = {}
-        for b in beats:
-            face_state.update({fig: spec.model_dump() if isinstance(spec, BaseModel) else spec
-                               for fig, spec in (b.faces or {}).items()})
-            gaze_state.update({fig: spec.model_dump() if isinstance(spec, BaseModel) else spec
-                               for fig, spec in (b.gaze or {}).items()})
-            shot = b.model_dump(exclude={"name", "line", "faces", "gaze"})
-            specs.append(render_outputs.fingerprint({**shared, "shot": shot, "faces": dict(face_state),
-                                                     "gaze": dict(gaze_state)}))
-        states = {i: outputs.status(files[i], spec=specs[i]) for i in range(n_beats) if i + 1 in wanted}
-        todo = [i for i, state in states.items() if state != render_outputs.DONE]
-        redone = {render_outputs.BROKEN: 0, render_outputs.STALE: 0}
-        show = set(todo[:previews])
-        shown: dict[int, Path] = {}
-        manifest: list[dict[str, Any]] = []
-        warnings: list[str] = []
-        started = time.time()
-        rendered = 0
+        with job_store.running("render_shots", folder, len(wanted), {"out_dir": folder.as_posix()}) as job:
+            used = await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
+                                                        max_time=max_time, quality=quality, ensure_tonemapper=True))
+            captures = config_dir() / "captures"
+            captures.mkdir(parents=True, exist_ok=True)
+            scene = (await call("scene_info", {"max_nodes": 1, "include_hidden": False})).get("scene") or {}
+            shared = {"tool": "render_shots", "camera": camera,
+                      "scene": render_outputs.scene_revision(scene.get("filename")),
+                      "settings": render_outputs.settings_key(used)}
+            outputs = render_outputs.RenderManifest(folder)
+            specs: list[str] = []
+            face_state: dict[str, object] = {}
+            gaze_state: dict[str, object] = {}
+            for b in beats:
+                face_state.update({fig: spec.model_dump() if isinstance(spec, BaseModel) else spec
+                                   for fig, spec in (b.faces or {}).items()})
+                gaze_state.update({fig: spec.model_dump() if isinstance(spec, BaseModel) else spec
+                                   for fig, spec in (b.gaze or {}).items()})
+                shot = b.model_dump(exclude={"name", "line", "faces", "gaze"})
+                specs.append(render_outputs.fingerprint({**shared, "shot": shot, "faces": dict(face_state),
+                                                         "gaze": dict(gaze_state)}))
+            states = {i: outputs.status(files[i], spec=specs[i]) for i in range(n_beats) if i + 1 in wanted}
+            todo = [i for i, state in states.items() if state != render_outputs.DONE]
+            redone = {render_outputs.BROKEN: 0, render_outputs.STALE: 0}
+            show = set(todo[:previews])
+            shown: dict[int, Path] = {}
+            manifest: list[dict[str, Any]] = []
+            warnings: list[str] = []
+            started = time.time()
+            rendered = 0
+            stopped = False
+            job.update(done=len(wanted) - len(todo), to_render=len(todo))
 
-        def target_of(spec: Any) -> Any:
-            return spec.target if isinstance(spec, GazeSpec) else spec
+            def target_of(spec: Any) -> Any:
+                return spec.target if isinstance(spec, GazeSpec) else spec
 
-        async def look(n: int, fig: str, spec: Any) -> None:
-            g = spec if isinstance(spec, GazeSpec) else GazeSpec(target=spec)
-            target = camera if g.target == "camera" else g.target
-            res = await call("eyes_look_at", {"figure": fig, "target": target, "head": g.head, "eyes": "both"})
-            if res.get("limited"):
-                warnings.append(f"beat {n}: {fig}'s eyes could not reach {g.target}; give it head 0.3-0.6.")
+            async def look(n: int, fig: str, spec: Any) -> None:
+                g = spec if isinstance(spec, GazeSpec) else GazeSpec(target=spec)
+                target = camera if g.target == "camera" else g.target
+                res = await call("eyes_look_at", {"figure": fig, "target": target, "head": g.head, "eyes": "both"})
+                if res.get("limited"):
+                    warnings.append(f"beat {n}: {fig}'s eyes could not reach {g.target}; give it head 0.3-0.6.")
 
-        for i, b in enumerate(beats):
-            n = i + 1
-            for fig, spec in (b.faces or {}).items():
-                f = spec if isinstance(spec, FaceSpec) else FaceSpec(expression=spec)
-                await call("face_expression", _clean(figure=fig, expression=f.expression, strength=f.strength,
-                                                     values=f.values))
-            gaze = b.gaze or {}
-            for fig, spec in gaze.items():  # people first: a head turn moves the eyes the camera frames
-                if target_of(spec) != "camera":
-                    await look(n, fig, spec)
-            cam = await call("camera_shot", _clean(subject=b.subject, shot=b.shot, partner=b.partner, side=b.side,
-                                                   angle=b.angle, height=b.height, focal_length=b.focal_length,
-                                                   lead_room=b.lead_room, max_distance=b.max_distance,
-                                                   camera=camera, make_active=True))
-            for fig, spec in gaze.items():
-                if target_of(spec) == "camera":
-                    await look(n, fig, spec)
-            if cam.get("blocked_by"):
-                warnings.append(f"beat {n} ({b.name}): {', '.join(cam['blocked_by'])} in front of "
-                                f"{b.subject}'s face.")
-            entry: dict[str, Any] = {
-                "beat": n, "name": b.name, "file": files[i].name, "subject": b.subject, "partner": b.partner,
-                "shot": b.shot, "looks": cam.get("looks"), "line": b.line,
-                "camera": {k: cam.get(k) for k in ("position", "rotation", "focal_length", "looking_at")},
+            for i, b in enumerate(beats):
+                n = i + 1
+                if job.stop_requested():
+                    stopped = True
+                    break
+                for fig, spec in (b.faces or {}).items():
+                    f = spec if isinstance(spec, FaceSpec) else FaceSpec(expression=spec)
+                    await call("face_expression", _clean(figure=fig, expression=f.expression, strength=f.strength,
+                                                         values=f.values))
+                gaze = b.gaze or {}
+                for fig, spec in gaze.items():  # people first: a head turn moves the eyes the camera frames
+                    if target_of(spec) != "camera":
+                        await look(n, fig, spec)
+                cam = await call("camera_shot", _clean(subject=b.subject, shot=b.shot, partner=b.partner, side=b.side,
+                                                       angle=b.angle, height=b.height, focal_length=b.focal_length,
+                                                       lead_room=b.lead_room, max_distance=b.max_distance,
+                                                       camera=camera, make_active=True))
+                for fig, spec in gaze.items():
+                    if target_of(spec) == "camera":
+                        await look(n, fig, spec)
+                if cam.get("blocked_by"):
+                    warnings.append(f"beat {n} ({b.name}): {', '.join(cam['blocked_by'])} in front of "
+                                    f"{b.subject}'s face.")
+                entry: dict[str, Any] = {
+                    "beat": n, "name": b.name, "file": files[i].name, "subject": b.subject, "partner": b.partner,
+                    "shot": b.shot, "looks": cam.get("looks"), "line": b.line,
+                    "camera": {k: cam.get(k) for k in ("position", "rotation", "focal_length", "looking_at")},
+                }
+                framing = render_outputs.fingerprint(entry["camera"])
+                state = states.get(i)
+                if state == render_outputs.DONE:
+                    state = outputs.status(files[i], spec=specs[i], framing=framing)
+                if state is not None and state != render_outputs.DONE:
+                    if state in redone:
+                        redone[state] += 1
+                    args = _clean(out_path=files[i].as_posix(), camera=camera,
+                                  overwrite=True if files[i].exists() else None)
+                    if i in show:
+                        pv = captures / f"shot-preview-{int(time.time() * 1000)}-{n}.png"
+                        args.update(preview_path=pv.as_posix(), preview_size=preview_size)
+                    job.update(current={"beat": n, "name": b.name})
+                    try:
+                        async with culls.during(cull, cull_tools.cull_args(camera, None, cull_keep)) as culled:
+                            res = await call("render", args, timeout=settings.render_timeout)
+                    except ToolError as exc:
+                        outputs.forget(files[i])
+                        raise ToolError(f"Beat {n} ({b.name}) failed: {exc} {rendered} new images are in "
+                                        f"{folder}; call render_shots again with this out_dir to continue.") from exc
+                    problem = render_outputs.image_problem(files[i])
+                    if problem is not None:
+                        outputs.forget(files[i])
+                        raise ToolError(f"Beat {n} ({b.name}) failed: Daz Studio reported it done but "
+                                        f"{files[i].name} is {problem}. {rendered} new images are in {folder}; "
+                                        "call render_shots again with this out_dir to continue.")
+                    outputs.record(files[i], spec=specs[i], framing=framing, beat=n, name=b.name)
+                    if culled:
+                        entry["cull"] = {"hidden": len(culled.get("hidden", [])),
+                                         "facets_saved_percent": (culled.get("savings") or {}).get("percent")}
+                        warnings.extend(f"beat {n}: {w}" for w in culled.get("warnings", []) if w not in warnings)
+                    rendered += 1
+                    if res.get("preview"):
+                        shown[i] = Path(res["preview"])
+                    entry["seconds"] = res.get("seconds")
+                    job.update(done=min(len(wanted), len(wanted) - len(todo) + rendered), rendered=rendered,
+                               current=None)
+                    try:
+                        total = max(len(todo), rendered)
+                        await ctx.report_progress(rendered, total,
+                                                  f"job {job.id}: beat {n} {b.name} ({rendered}/{total})")
+                    except Exception:
+                        pass
+                entry["exists"] = files[i].exists()
+                manifest.append(entry)
+
+            manifest_path = folder / "shots.json"
+            remaining = sum(1 for e in manifest if e["beat"] in wanted and not e["exists"])
+            remaining += sum(1 for k in range(len(manifest), n_beats) if k + 1 in wanted)
+            if not stopped:
+                manifest_path.write_text(json.dumps({"camera": camera, "settings": used, "beats": manifest},
+                                                    indent=2, ensure_ascii=False), encoding="utf-8")
+            result: dict[str, Any] = {
+                "job_id": job.id,
+                "folder": folder.as_posix(),
+                "beats": n_beats,
+                "rendered": rendered,
+                "kept": len(wanted) - rendered - remaining,
+                "redone_broken": redone[render_outputs.BROKEN],
+                "redone_out_of_date": redone[render_outputs.STALE],
+                "manifest": manifest_path.as_posix(),
+                "render_manifest": outputs.path.as_posix(),
+                "looks": [f"{e['beat']} {e['subject']}: {e['looks']}" for e in manifest],
+                "seconds": round(time.time() - started, 1),
+                "settings": used,
             }
-            framing = render_outputs.fingerprint(entry["camera"])
-            state = states.get(i)
-            if state == render_outputs.DONE:
-                state = outputs.status(files[i], spec=specs[i], framing=framing)
-            if state is not None and state != render_outputs.DONE:
-                if state in redone:
-                    redone[state] += 1
-                args = _clean(out_path=files[i].as_posix(), camera=camera,
-                              overwrite=True if files[i].exists() else None)
-                if i in show:
-                    pv = captures / f"shot-preview-{int(time.time() * 1000)}-{n}.png"
-                    args.update(preview_path=pv.as_posix(), preview_size=preview_size)
-                try:
-                    async with culls.during(cull, cull_tools.cull_args(camera, None, cull_keep)) as culled:
-                        res = await call("render", args, timeout=settings.render_timeout)
-                except ToolError as exc:
-                    outputs.forget(files[i])
-                    raise ToolError(f"Beat {n} ({b.name}) failed: {exc} {rendered} new images are in "
-                                    f"{folder}; call render_shots again with this out_dir to continue.") from exc
-                problem = render_outputs.image_problem(files[i])
-                if problem is not None:
-                    outputs.forget(files[i])
-                    raise ToolError(f"Beat {n} ({b.name}) failed: Daz Studio reported it done but "
-                                    f"{files[i].name} is {problem}. {rendered} new images are in {folder}; "
-                                    "call render_shots again with this out_dir to continue.")
-                outputs.record(files[i], spec=specs[i], framing=framing, beat=n, name=b.name)
-                if culled:
-                    entry["cull"] = {"hidden": len(culled.get("hidden", [])),
-                                     "facets_saved_percent": (culled.get("savings") or {}).get("percent")}
-                    warnings.extend(f"beat {n}: {w}" for w in culled.get("warnings", []) if w not in warnings)
-                rendered += 1
-                if res.get("preview"):
-                    shown[i] = Path(res["preview"])
-                entry["seconds"] = res.get("seconds")
-                try:
-                    total = max(len(todo), rendered)
-                    await ctx.report_progress(rendered, total, f"beat {n} {b.name} ({rendered}/{total})")
-                except Exception:  # progress is optional; not every client asks for it
-                    pass
-            entry["exists"] = files[i].exists()
-            manifest.append(entry)
-
-        manifest_path = folder / "shots.json"
-        manifest_path.write_text(json.dumps({"camera": camera, "settings": used, "beats": manifest},
-                                            indent=2, ensure_ascii=False), encoding="utf-8")
-        result: dict[str, Any] = {
-            "folder": folder.as_posix(),
-            "beats": n_beats,
-            "rendered": rendered,
-            "kept": len(wanted) - rendered,
-            "redone_broken": redone[render_outputs.BROKEN],
-            "redone_out_of_date": redone[render_outputs.STALE],
-            "manifest": manifest_path.as_posix(),
-            "render_manifest": outputs.path.as_posix(),
-            "looks": [f"{e['beat']} {e['subject']}: {e['looks']}" for e in manifest],
-            "seconds": round(time.time() - started, 1),
-            "settings": used,
-        }
-        if warnings:
-            result["warnings"] = warnings
-        content: list = []
-        for i in sorted(shown):
-            p = shown[i]
-            suffix = p.suffix.lower()
-            if p.is_file() and p.stat().st_size <= PREVIEW_MAX_BYTES and suffix in (".png", ".jpg", ".jpeg"):
-                content.append(f"beat {i + 1} {beats[i].name}")
-                content.append(Image(data=p.read_bytes(), format="png" if suffix == ".png" else "jpeg"))
-        content.append(json.dumps(result, ensure_ascii=False))
-        return content
+            if warnings:
+                result["warnings"] = warnings
+            if stopped:
+                result["stopped"] = True
+                result["remaining"] = remaining
+                result["manifest"] = manifest_path.as_posix() if manifest_path.exists() else None
+                result["note"] = (f"Stopped by render_job_stop after {rendered} new images; shots.json was not "
+                                  "rewritten. Call render_shots again with this out_dir to render the rest.")
+                job.finish(jobs.STOPPED, rendered=rendered, remaining=remaining)
+            content: list = []
+            for i in sorted(shown):
+                p = shown[i]
+                suffix = p.suffix.lower()
+                if p.is_file() and p.stat().st_size <= PREVIEW_MAX_BYTES and suffix in (".png", ".jpg", ".jpeg"):
+                    content.append(f"beat {i + 1} {beats[i].name}")
+                    content.append(Image(data=p.read_bytes(), format="png" if suffix == ".png" else "jpeg"))
+            content.append(json.dumps(result, ensure_ascii=False))
+            return content
 
     return forget

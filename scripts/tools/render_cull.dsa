@@ -643,24 +643,36 @@ function findById(id) {
 	return null;
 }
 
+function sameIdentity(n, entry) {
+	if (entry.name !== undefined && entry.name !== null) {
+		if (String(n.getName()) !== String(entry.name)) { return false; }
+		return !entry["class"] || DazMcp.className(n) === String(entry["class"]);
+	}
+	return !entry.label || String(n.getLabel()) === String(entry.label);
+}
+
 function dazmcpTool(args) {
 	var action = args.action || "check";
 	var started = new Date().getTime();
-	var A, out, hidden, i, e, n, changed, missing, ids;
+	var A, out, hidden, i, e, n, changed, missing, ids, mismatched, matched;
 	if (action === "set") {
 		ids = args.ids || [];
 		changed = [];
 		missing = [];
+		mismatched = [];
+		matched = [];
 		for (i = 0; i < ids.length; i++) {
 			n = findById(ids[i].id);
-			if (!n && ids[i].label) { n = DazMcp.findNode(ids[i].label); }
 			if (!n) { missing.push(ids[i].label || ids[i].id); continue; }
+			if (!sameIdentity(n, ids[i])) { mismatched.push(ids[i].label || ids[i].id); continue; }
+			matched.push(ids[i].id);
 			if (renderVisible(n) !== !!args.visible) {
 				setRenderVisible(n, !!args.visible);
 				changed.push(String(n.getLabel()));
 			}
 		}
-		return { visible_in_render: !!args.visible, changed: changed, missing: missing };
+		return { visible_in_render: !!args.visible, changed: changed, missing: missing, mismatched: mismatched,
+			matched_ids: matched };
 	}
 	if (action !== "check" && action !== "hide") { throw DazMcp.fail("bad_args", "Unknown action " + action + "."); }
 	A = analyze(args);
@@ -670,11 +682,14 @@ function dazmcpTool(args) {
 			e = A.nodes[i];
 			if (e.status !== "out_of_frame" && e.status !== "covered") { continue; }
 			setRenderVisible(e.node, false);
-			hidden.push({ id: e.id, label: e.label });
+			hidden.push({ id: e.id, label: e.label, name: String(e.node.getName()), "class": DazMcp.className(e.node) });
 		}
 	}
 	out = report(A, action === "hide", args.detail === true);
-	if (action === "hide") { out.hidden_ids = hidden; }
+	if (action === "hide") {
+		out.hidden_ids = hidden;
+		out.scene = { filename: Scene.getFilename() || null };
+	}
 	out.seconds = DazMcp.round((new Date().getTime() - started) / 1000, 1);
 	return out;
 }

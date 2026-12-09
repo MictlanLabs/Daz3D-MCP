@@ -13,7 +13,20 @@ que se anota abajo cuando cambia.
 
 ## [Sin publicar]
 
+### Agregado
+
+- Referencias de nodos: `scene_info` da a cada nodo una `ref` (`#<id de elemento>`), una `path` (`Figura/Prenda`, sin huesos), `parent_ref` y `fitted_to_ref`, y lista en `shared_labels` las etiquetas que usa más de un nodo. Toda herramienta que recibe la etiqueta de un nodo acepta también su referencia, que sigue apuntando al nodo aunque se renombre, hasta que se reemplace la escena o se cierre Daz Studio, o su ruta. `node_set` devuelve la referencia y la ruta del nodo.
+- Trabajos de render: `render_animation` y `render_shots` corren como un trabajo con identificador (`job_id` en el resultado y en cada mensaje de progreso) guardado en `~/.daz3d-mcp/jobs/` con su estado, las imágenes hechas, el cuadro o plano en curso y un latido. `render_job_status` lo lee desde cualquier cliente y marca como `abandoned` un trabajo cuyo servidor dejó de responder; `render_job_stop` (o `daz3d-mcp jobs --stop`) lo detiene al acabar el cuadro o plano en curso, sin cortar un render de Iray, y la misma llamada con el mismo `out_dir` lo reanuda. Un `render_animation` detenido no hace video y un `render_shots` detenido no reescribe `shots.json`.
+- Medición de uso: el servidor anota cada llamada (herramienta, nombres de argumentos, segundos, código de error y si reintenta una llamada que falló en los últimos 5 minutos; nunca los valores) en `~/.daz3d-mcp/usage/` (ajuste `record_usage`, o `DAZ3D_MCP_RECORD_USAGE=0`). `daz3d-mcp usage` suma llamadas, errores, reintentos y la proporción de `run_script`; `daz3d-mcp catalog` mide el catálogo de herramientas que devuelve `tools/list`.
+
+### Cambiado
+
+- Una etiqueta que comparten varios nodos (dos figuras con la misma camisa) ya no se resuelve al primero: la llamada falla con `ambiguous`, con la referencia, ruta, padre y figura de cada coincidencia en `candidates` y `details.matches`. Los huesos nunca hacen ambigua una etiqueta.
+- Mientras corre un trabajo de render, `scene_new`, `scene_open`, `render`, `render_settings` (cuando cambia algo), `camera_shot`, `render_cull` (ocultar o restaurar) y un segundo trabajo de render fallan con `render_job_running`, así un solo trabajo dirige la cámara y la escena de su lote.
+
 ### Corregido
+
+- Restaurar `render_cull` podía encender nodos de otra escena: su registro guardaba solo identificadores y etiquetas de nodos, y cuando un identificador ya no existía buscaba la etiqueta en la escena abierta, por ejemplo después de abrir otra escena desde la interfaz de Daz Studio. El registro (`~/.daz3d-mcp/cull-active.json`, versión 2) ahora se escribe de forma atómica y queda ligado a la sesión de Daz Studio y al identificador, nombre interno y clase de cada nodo. Restaurar, un nuevo ocultado y `scene_save` solo tocan los nodos que siguen coincidiendo; si ninguno coincide, o Daz Studio se reinició, no cambian nada y mueven el registro a `cull-orphaned.json` (`skipped`, `orphaned`). Los registros de versiones anteriores se siguen restaurando por identificador y etiqueta.
 
 - En una escena nueva, reanudar `render_animation` o `render_shots` volvía a renderizar todas las imágenes: el primer render hace que Daz Studio agregue su nodo Tonemapper Options, así que los ajustes de render registrados con cada imagen ganaban un bloque de exposición y dejaban de coincidir. Ahora las dos herramientas crean ese nodo antes de leer los ajustes, así que la primera ejecución y las siguientes registran los mismos ajustes.
 

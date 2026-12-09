@@ -8,7 +8,7 @@
 
 var DazMcp = {};
 
-DazMcp.LIB_VERSION = "0.4.0";
+DazMcp.LIB_VERSION = "0.5.0";
 
 // ---------------------------------------------------------------- JSON ----
 // Daz Studio 4.x and 6 both ship a JSON object, but keep a tiny fallback so an
@@ -122,15 +122,118 @@ DazMcp.nodeType = function (node) {
 	return "node";
 };
 
-DazMcp.nodeRef = function (node) {
-	if (!node) { return null; }
-	return { name: node.getName(), label: node.getLabel() };
+DazMcp.REF_PATTERN = /^#(\d+)$/;
+
+DazMcp.refOf = function (node) {
+	return "#" + DazMcp.idOf(node);
 };
 
-// Find a node by label first (what users see), then by internal name.
+DazMcp.isBone = function (node) {
+	return DazMcp.inherits(node, "DzBone");
+};
+
+DazMcp.pathOf = function (node) {
+	var parts = [];
+	var n = node;
+	var guard = 0;
+	while (n && guard < 400) {
+		if (!DazMcp.isBone(n)) { parts.unshift(String(n.getLabel())); }
+		n = n.getNodeParent();
+		guard++;
+	}
+	return parts.join("/");
+};
+
+DazMcp.nodeRef = function (node) {
+	if (!node) { return null; }
+	return { ref: DazMcp.refOf(node), name: node.getName(), label: node.getLabel() };
+};
+
+DazMcp.nodeById = function (id) {
+	var all = Scene.getNodeList();
+	var i;
+	for (i = 0; i < all.length; i++) {
+		if (DazMcp.idOf(all[i]) === String(id)) { return all[i]; }
+	}
+	return null;
+};
+
+DazMcp.describeNode = function (node) {
+	var parent = node.getNodeParent();
+	var target = null;
+	var out = {
+		ref: DazMcp.refOf(node),
+		label: String(node.getLabel()),
+		name: String(node.getName()),
+		type: DazMcp.nodeType(node),
+		path: DazMcp.pathOf(node),
+		parent: parent ? String(parent.getLabel()) : null,
+		parent_ref: parent ? DazMcp.refOf(parent) : null
+	};
+	try { target = node.getFollowTarget ? node.getFollowTarget() : null; } catch (e) { target = null; }
+	if (target) {
+		out.fitted_to = String(target.getLabel());
+		out.fitted_to_ref = DazMcp.refOf(target);
+	}
+	return out;
+};
+
+DazMcp.ambiguous = function (ref, nodes) {
+	var matches = [];
+	var candidates = [];
+	var i, d;
+	for (i = 0; i < nodes.length; i++) {
+		d = DazMcp.describeNode(nodes[i]);
+		matches.push(d);
+		candidates.push(d.ref + " (" + d.path + ")");
+	}
+	return DazMcp.fail("ambiguous", nodes.length + " nodes match " + ref + ": " + candidates.join(", ") +
+		". Pass the ref (#id) or the path (Figure/Item) of the one you mean.",
+		{ ref: String(ref), candidates: candidates, matches: matches });
+};
+
+DazMcp.pathEndsWith = function (path, tail) {
+	var p = DazMcp.lower(path);
+	var t = DazMcp.lower(tail);
+	if (p === t) { return true; }
+	return p.length > t.length && p.slice(p.length - t.length - 1) === "/" + t;
+};
+
+DazMcp.matchNodes = function (ref) {
+	var all = Scene.getNodeList();
+	var text = String(ref);
+	var parts = text.split("/");
+	var last = DazMcp.lower(parts[parts.length - 1]);
+	var isPath = parts.length > 1 && last !== "";
+	var byLabel = [];
+	var byName = [];
+	var byPath = [];
+	var i, n, label;
+	for (i = 0; i < all.length; i++) {
+		n = all[i];
+		label = String(n.getLabel());
+		if (label === text) {
+			if (!DazMcp.isBone(n)) { byLabel.push(n); }
+		} else if (String(n.getName()) === text) {
+			if (!DazMcp.isBone(n)) { byName.push(n); }
+		} else if (isPath && DazMcp.lower(label) === last && !DazMcp.isBone(n) &&
+				DazMcp.pathEndsWith(DazMcp.pathOf(n), text)) {
+			byPath.push(n);
+		}
+	}
+	if (byLabel.length) { return byLabel; }
+	if (byName.length) { return byName; }
+	return byPath;
+};
+
 DazMcp.findNode = function (ref) {
-	var node = null;
-	if (!ref) { return null; }
+	var m, list, node;
+	if (ref === undefined || ref === null || ref === "") { return null; }
+	m = DazMcp.REF_PATTERN.exec(String(ref));
+	if (m) { return DazMcp.nodeById(m[1]); }
+	list = DazMcp.matchNodes(ref);
+	if (list.length === 1) { return list[0]; }
+	if (list.length > 1) { throw DazMcp.ambiguous(ref, list); }
 	node = Scene.findNodeByLabel(ref);
 	if (!node) { node = Scene.findNode(ref); }
 	return node;
@@ -186,17 +289,25 @@ DazMcp.labels = function (nodes, max) {
 
 // Like findNode, but throws a helpful error when the node is not there.
 DazMcp.requireNode = function (ref, what) {
-	var node, all, i, near;
+	var node, all, i, near, same, label;
 	if (!ref) { throw DazMcp.fail("bad_args", (what || "node") + " is required."); }
 	node = DazMcp.findNode(ref);
 	if (node) { return node; }
+	if (DazMcp.REF_PATTERN.test(String(ref))) {
+		throw DazMcp.fail("not_found", "No node with ref " + ref + " in the scene. A ref lasts for one Daz " +
+			"Studio session and one scene; scene_info lists the current ones.", { ref: String(ref), candidates: [] });
+	}
 	all = Scene.getNodeList();
 	near = [];
+	same = [];
 	for (i = 0; i < all.length; i++) {
-		if (DazMcp.nodeType(all[i]) === "bone") { continue; }
-		if (DazMcp.lower(all[i].getLabel()) === DazMcp.lower(ref)) { return all[i]; }
-		if (DazMcp.lower(all[i].getLabel()).indexOf(DazMcp.lower(ref)) >= 0) { near.push(all[i].getLabel()); }
+		if (DazMcp.isBone(all[i])) { continue; }
+		label = DazMcp.lower(all[i].getLabel());
+		if (label === DazMcp.lower(ref)) { same.push(all[i]); continue; }
+		if (label.indexOf(DazMcp.lower(ref)) >= 0) { near.push(all[i].getLabel()); }
 	}
+	if (same.length === 1) { return same[0]; }
+	if (same.length > 1) { throw DazMcp.ambiguous(ref, same); }
 	near = near.slice(0, 10);
 	throw DazMcp.fail("not_found", "No node labeled " + ref + " in the scene.",
 		{ ref: String(ref), candidates: near, similar: near });
