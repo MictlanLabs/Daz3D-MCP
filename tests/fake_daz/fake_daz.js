@@ -454,7 +454,7 @@ function Node(d) {
 		};
 	}
 }
-Node.prototype.getElementID = function () { return this.d.id; };
+Object.defineProperty(Node.prototype, "elementID", { get: function () { return this.d.id; } });
 Node.prototype.getName = function () { return this.d.name || this.d.label; };
 Node.prototype.getLabel = function () { return this.d.label; };
 Node.prototype.setLabel = function (l) { this.d.label = l; changed(); };

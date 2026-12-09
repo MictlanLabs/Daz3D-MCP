@@ -100,7 +100,7 @@ def test_a_running_job_owns_camera_and_scene(bridge, daz_home, tmp_path):
             assert error["details"]["id"] == job.id
         assert "width" in call(server, "render_settings")
         stopping = call(server, "render_job_stop")
-        assert stopping["stopping"] == job.id
+        assert stopping["stopping"] == job.id and stopping["job"]["status"] == "stopping"
         assert call(server, "render_job_status", job_id=job.id)["stop_requested"] is True
         assert job.stop_requested()
     finally:

@@ -47,6 +47,7 @@ def sample_frames(start: int, end: int, samples: int) -> list[int]:
 RECORD_VERSION = 2
 DAZ_RESTARTED = "daz_restarted"
 SCENE_CHANGED = "scene_changed"
+MAX_ORPHANED = 20
 
 
 def current_daz_session() -> str | None:
@@ -85,8 +86,10 @@ class Culler:
         self._write(None)
 
     def _set_aside(self, record: dict, reason: str) -> dict:
-        write_json_atomic(self.orphan_path, dict(record, set_aside=reason,
-                                                 set_aside_time=time.strftime("%Y-%m-%d %H:%M:%S")))
+        earlier = read_json_object(self.orphan_path) or {}
+        kept = earlier.get("records") if isinstance(earlier.get("records"), list) else []
+        entry = dict(record, set_aside=reason, set_aside_time=time.strftime("%Y-%m-%d %H:%M:%S"))
+        write_json_atomic(self.orphan_path, {"records": ([entry] + kept)[:MAX_ORPHANED]})
         self._write(None)
         why = ("Daz Studio was restarted" if reason == DAZ_RESTARTED
                else "the scene in Daz Studio is not the one the cull was made in")

@@ -78,8 +78,9 @@ def test_scene_changed_in_the_interface_is_left_alone(bridge, server, client, da
     assert back["restored"] == []
     assert off_in_render(bridge) == ["Panties", "Shoes"]
     assert not (daz_home / "cull-active.json").exists()
-    orphan = json.loads((daz_home / "cull-orphaned.json").read_text())
-    assert orphan["set_aside"] == "scene_changed" and len(orphan["nodes"]) == 2
+    orphan = json.loads((daz_home / "cull-orphaned.json").read_text())["records"]
+    assert len(orphan) == 1
+    assert orphan[0]["set_aside"] == "scene_changed" and len(orphan[0]["nodes"]) == 2
 
 
 def test_save_after_an_interface_scene_change_neither_restores_nor_hides(bridge, server, client, daz_home,
@@ -105,6 +106,16 @@ def test_daz_restart_is_detected_before_touching_nodes(bridge, server, daz_home)
     back = call(server, "render_cull", action="restore")
     assert back["skipped"] == "daz_restarted"
     assert off_in_render(bridge) == ["Panties", "Shoes"]
+    st = json.loads(bridge.state.read_text())
+    for n in st["nodes"]:
+        n.pop("render_visible", None)
+    bridge.state.write_text(json.dumps(st))
+    call(server, "render_cull", camera="Cam", action="hide")
+    info["pid"] = info["pid"] + 1
+    (daz_home / "bridge.json").write_text(json.dumps(info))
+    call(server, "render_cull", action="restore")
+    records = json.loads((daz_home / "cull-orphaned.json").read_text())["records"]
+    assert [r["set_aside"] for r in records] == ["daz_restarted", "daz_restarted"]
 
 
 def test_a_reused_id_with_another_identity_is_not_touched(bridge, server, daz_home):

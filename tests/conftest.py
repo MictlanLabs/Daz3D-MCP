@@ -14,6 +14,13 @@ from fake_daz.fake_bridge import FakeBridge  # noqa: E402
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed to run DazScript in tests")
 
 
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch) -> Path:
+    home = tmp_path / "default-daz3d-mcp-home"
+    monkeypatch.setenv("DAZ3D_MCP_HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def daz_home(tmp_path, monkeypatch) -> Path:
     home = tmp_path / "daz3d-mcp-home"

@@ -254,6 +254,7 @@ class JobStore:
                     "note": f"Render job {job.get('id')} is not running ({job.get('status')})."}
         self.folder.mkdir(parents=True, exist_ok=True)
         self.stop_path(str(job["id"])).write_text(_stamp(self.clock()), encoding="utf-8")
+        job = dict(job, status=STOPPING, stop_requested=True)
         return {"stopping": job["id"], "job": summary(job),
                 "note": "The job stops after the image it is rendering now; the render in progress is not cut "
                         "short. Images already made stay in its folder, and the same call with that out_dir "

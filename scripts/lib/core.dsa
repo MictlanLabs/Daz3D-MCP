@@ -277,7 +277,8 @@ DazMcp.lower = function (s) {
 DazMcp.same = function (a, b) {
 	if (!a || !b) { return false; }
 	if (a === b) { return true; }
-	try { return a.getElementID() === b.getElementID(); } catch (e) { return false; }
+	var ia = DazMcp.elementId(a);
+	return ia !== null && ia === DazMcp.elementId(b);
 };
 
 DazMcp.labels = function (nodes, max) {
@@ -731,8 +732,20 @@ DazMcp.placeAndAim = function (node, args, isCamera) {
 	return target;
 };
 
+DazMcp.elementId = function (node) {
+	var id;
+	if (!node) { return null; }
+	try { id = node.elementID; } catch (e) { id = undefined; }
+	if ((id === undefined || id === null) && typeof node.getElementID === "function") {
+		try { id = node.getElementID(); } catch (e2) { id = undefined; }
+	}
+	return (id === undefined || id === null) ? null : String(id);
+};
+
 DazMcp.idOf = function (node) {
-	try { return String(node.getElementID()); } catch (e) { return node.getName() + "|" + node.getLabel(); }
+	var id = DazMcp.elementId(node);
+	if (id === null) { throw DazMcp.fail("internal", "Daz Studio gave no element id for " + node.getLabel() + "."); }
+	return id;
 };
 
 DazMcp.cameraApply = function (cam, args) {
