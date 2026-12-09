@@ -13,6 +13,10 @@ que se anota abajo cuando cambia.
 
 ## [Sin publicar]
 
+### Corregido
+
+- En una escena nueva, reanudar `render_animation` o `render_shots` volvía a renderizar todas las imágenes: el primer render hace que Daz Studio agregue su nodo Tonemapper Options, así que los ajustes de render registrados con cada imagen ganaban un bloque de exposición y dejaban de coincidir. Ahora las dos herramientas crean ese nodo antes de leer los ajustes, así que la primera ejecución y las siguientes registran los mismos ajustes.
+
 ## [1.0.4] - 2026-12-09
 
 ### Corregido

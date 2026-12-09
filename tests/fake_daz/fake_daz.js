@@ -1150,6 +1150,7 @@ var renderMgr = {
 	doRender: function () {
 		if (state.render.toId !== DzRenderOptions.DirectToFile || !state.render.filename) { return false; }
 		var cam = viewport3d.getCamera();
+		if (!hasTonemapper()) { Scene.addNode(new DzTonemapperNode()); }
 		var emptyFrame = process.env.DAZMCP_FAKE_EMPTY_RENDER_FRAME;
 		var empty = emptyFrame !== undefined && String(Scene.getFrame()) === emptyFrame;
 		fs.writeFileSync(state.render.filename, empty ? Buffer.alloc(0) : PNG);

@@ -218,3 +218,16 @@ def test_render_shots_does_not_record_an_empty_image(client, bridge, tmp_path, m
     monkeypatch.delenv("DAZMCP_FAKE_EMPTY_RENDER_FRAME")
     res = _shots(server, out)
     assert res["rendered"] == 3
+
+
+def test_render_shots_in_a_new_scene_keeps_images_on_resume(client, bridge, tmp_path):
+    server = create_server(client)
+    state = json.loads(bridge.state.read_text())
+    state["nodes"] = [n for n in state["nodes"] if n["class"] != "DzTonemapperNode"]
+    state["noTonemapper"] = True
+    bridge.state.write_text(json.dumps(state))
+    assert "exposure" not in client.run_tool("render_settings", {})
+    out = tmp_path / "escena"
+    assert _shots(server, out)["rendered"] == 3
+    again = _shots(server, out)
+    assert (again["rendered"], again["kept"]) == (0, 3)

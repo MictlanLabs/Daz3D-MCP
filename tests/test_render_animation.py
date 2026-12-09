@@ -192,3 +192,15 @@ def test_saving_other_changes_to_the_scene_makes_frames_out_of_date(server, brid
     call(server, "scene_save", overwrite=True)
     res = _anim(server, out)
     assert (res["rendered"], res["redone_out_of_date"]) == (2, 2)
+
+
+def test_first_render_of_a_new_scene_does_not_make_frames_out_of_date(server, bridge, tmp_path):
+    call(server, "scene_new", discard_changes=True)
+    assert "exposure" not in call(server, "render_settings")[0]
+    call(server, "anim_timeline", end_frame=2)
+    out = tmp_path / "anim"
+    first = _anim(server, out)
+    assert first["rendered"] == 3
+    (out / "frame_0001.png").write_bytes(b"")
+    res = _anim(server, out)
+    assert (res["rendered"], res["kept"], res["redone_broken"], res["redone_out_of_date"]) == (1, 2, 1, 0)

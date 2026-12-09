@@ -888,7 +888,7 @@ DazMcp.applyRenderSettings = function (args) {
 	}
 	var ev = typeof args.exposure === "number" ? args.exposure : null;
 	var exposureTouched = ev !== null;
-	if (exposureTouched || args.properties) { DazMcp.ensureTonemapper(); }
+	if (exposureTouched || args.properties || args.ensure_tonemapper === true) { DazMcp.ensureTonemapper(); }
 	if (args.properties) {
 		for (key in args.properties) {
 			if (!args.properties.hasOwnProperty(key)) { continue; }
