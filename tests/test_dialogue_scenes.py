@@ -138,7 +138,8 @@ def test_render_shots(client, bridge, tmp_path):
     assert res["rendered"] == 3 and res["kept"] == 0
     assert res["looks"] == ["1 Ana: screen_right", "2 Ana: screen_right", "3 Beto: screen_left"]
     names = sorted(p.name for p in out.iterdir())
-    assert names == ["01_establecer.png", "02_ana_hola.png", "03_beto_mira.png", "shots.json"]
+    assert names == ["01_establecer.png", "02_ana_hola.png", "03_beto_mira.png", "render-manifest.json",
+                     "shots.json"]
     manifest = json.loads((out / "shots.json").read_text(encoding="utf-8"))
     assert [b["line"] for b in manifest["beats"]] == ["(Entran.)", "Ana: Hola.", None]
     assert manifest["beats"][2]["shot"] == "over_the_shoulder" and manifest["camera"] == "Shot"
@@ -155,3 +156,65 @@ def test_render_shots(client, bridge, tmp_path):
 
     with pytest.raises(Exception, match="own name"):
         call(server, "render_shots", beats=beats + [beats[0]], out_dir=out.as_posix())
+
+
+BEATS = [
+    {"name": "uno", "subject": "Ana", "partner": "Beto", "faces": {"Ana": "smile"}},
+    {"name": "dos", "subject": "Beto", "partner": "Ana"},
+    {"name": "tres", "subject": "Ana", "partner": "Beto", "shot": "medium"},
+]
+
+
+def _shots(server, out, beats=None, **extra):
+    args = dict(beats=beats or BEATS, out_dir=out.as_posix(), previews=0, max_time=3)
+    args.update(extra)
+    return call(server, "render_shots", **args)[0]
+
+
+def test_render_shots_redoes_empty_and_cut_images(client, bridge, tmp_path):
+    server = create_server(client)
+    out = tmp_path / "escena"
+    assert _shots(server, out)["rendered"] == 3
+    (out / "01_uno.png").write_bytes(b"")
+    (out / "03_tres.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    res = _shots(server, out)
+    assert (res["rendered"], res["kept"], res["redone_broken"]) == (2, 1, 2)
+    again = _shots(server, out)
+    assert (again["rendered"], again["kept"]) == (0, 3)
+
+
+def test_render_shots_redoes_beats_whose_look_changed(client, bridge, tmp_path):
+    server = create_server(client)
+    out = tmp_path / "escena"
+    _shots(server, out)
+    changed = [dict(BEATS[0], faces={"Ana": "sad"}), BEATS[1], BEATS[2]]
+    res = _shots(server, out, beats=changed)
+    assert (res["rendered"], res["redone_out_of_date"]) == (3, 3)
+    reframed = [changed[0], changed[1], dict(BEATS[2], shot="close_up")]
+    res = _shots(server, out, beats=reframed)
+    assert (res["rendered"], res["kept"]) == (1, 2)
+    longer = _shots(server, out, beats=reframed, max_time=8)
+    assert longer["rendered"] == 3
+
+
+def test_render_shots_redoes_beats_when_the_framing_moves(client, bridge, tmp_path):
+    server = create_server(client)
+    out = tmp_path / "escena"
+    _shots(server, out)
+    client.run_tool("node_set", {"node": "Beto", "position": [80, 0, 0]})
+    res = _shots(server, out)
+    assert res["rendered"] >= 1 and res["redone_out_of_date"] == res["rendered"]
+
+
+def test_render_shots_does_not_record_an_empty_image(client, bridge, tmp_path, monkeypatch):
+    server = create_server(client)
+    out = tmp_path / "escena"
+    monkeypatch.setenv("DAZMCP_FAKE_EMPTY_RENDER_FRAME", "0")
+    with pytest.raises(Exception, match=r"Beat 1 \(uno\) failed.*empty \(0 bytes\)"):
+        _shots(server, out)
+    outputs = json.loads((out / "render-manifest.json").read_text())["outputs"] if (
+        out / "render-manifest.json").exists() else {}
+    assert "01_uno.png" not in outputs
+    monkeypatch.delenv("DAZMCP_FAKE_EMPTY_RENDER_FRAME")
+    res = _shots(server, out)
+    assert res["rendered"] == 3

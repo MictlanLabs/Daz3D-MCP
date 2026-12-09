@@ -61,7 +61,12 @@ frames only). It uses ffmpeg from PATH or the one Daz Studio ships.
 - **Noise flickers** between frames more than it shows in a still: give each
   frame enough samples, or accept a little grain.
 - **Stopped or failed half way:** call it again with the same `out_dir`; it
-  keeps the frames already there (`resume=true`) and renders the rest.
+  keeps the frames it already rendered and checked (`resume=true`, recorded
+  in `render-manifest.json`) and renders the rest. Empty or cut frames, and
+  frames made with another camera, other render settings or another saved
+  version of the scene, are rendered again (`redone_broken`,
+  `redone_out_of_date`). It cannot see unsaved scene changes: after changing
+  the scene, save it or use a new `out_dir`.
 - The video plays at the timeline fps divided by `step` (`fps` to change it).
   It returns a few frames as images and the folder and video paths: tell the
   user where they are.

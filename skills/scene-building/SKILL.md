@@ -39,7 +39,10 @@ floor is Y = 0. Work in small steps and look at the result with
   name a generation is left out when you filter, so search again without it
   if nothing comes back.
 - `folder`: limit to a library folder, e.g. `People/Genesis 9/Poses`.
-- Results come in pages (`limit`, `offset`, `more`, `next_offset`).
+- Results come in pages (`limit`, `offset`, `more`, `next_offset`). For the
+  next page pass `next_offset` as `offset`: it counts files looked at, not
+  results, so a page can come back empty with `more=true` while a `kind`
+  search walks a big library. Keep going until `more` is false.
 - `content_thumbnail(path)` shows a result's picture. Use it to choose a
   style or when names are not clear.
 - After the user installs new content, pass `refresh_index=true` once.

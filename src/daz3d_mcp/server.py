@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
 import anyio
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, ContentBlock, ToolAnnotations
 from pydantic import Field
 
 from daz3d_mcp import __version__, anim_tools, asset_tools, cull_tools, scene_tools
 from daz3d_mcp.client import DazClient
+from daz3d_mcp.errors import DazToolError, error_result, find_daz_error
 from daz3d_mcp.paths import config_dir
 from daz3d_mcp.skills import get_skill, list_skills
 from daz3d_mcp.transport import DazError
@@ -84,7 +86,19 @@ def create_server(client: DazClient | None = None) -> FastMCP:
         try:
             return await anyio.to_thread.run_sync(lambda: get_client().run_tool(tool, args or {}, timeout))
         except DazError as exc:
-            raise ToolError(str(exc)) from exc
+            raise DazToolError(exc) from exc
+
+    async def call_tool_keeping_details(name: str, arguments: dict[str, object]
+                                        ) -> Sequence[ContentBlock] | dict[str, object] | CallToolResult:
+        try:
+            return await mcp.call_tool(name, arguments)
+        except ToolError as exc:
+            found = find_daz_error(exc)
+            if found is None:
+                raise
+            return error_result(str(exc), found)
+
+    mcp._mcp_server.call_tool(validate_input=False)(call_tool_keeping_details)
 
     culler = cull_tools.register(mcp, call)
 
@@ -95,7 +109,7 @@ def create_server(client: DazClient | None = None) -> FastMCP:
         try:
             bridge = await anyio.to_thread.run_sync(lambda: get_client().bridge_status())
         except DazError as exc:
-            raise ToolError(str(exc)) from exc
+            raise DazToolError(exc) from exc
         info = await call("status")
         return {"mcp_version": __version__, "bridge": bridge, "daz": info}
 
@@ -161,7 +175,7 @@ def create_server(client: DazClient | None = None) -> FastMCP:
         try:
             return await anyio.to_thread.run_sync(work)
         except DazError as exc:
-            raise ToolError(str(exc)) from exc
+            raise DazToolError(exc) from exc
 
     @mcp.tool(annotations=READ_ONLY)
     async def scene_info(
@@ -259,7 +273,7 @@ def create_server(client: DazClient | None = None) -> FastMCP:
         try:
             result, log = await anyio.to_thread.run_sync(lambda: client.run_code(code, args or {}))
         except DazError as exc:
-            raise ToolError(str(exc)) from exc
+            raise DazToolError(exc) from exc
         return {"result": result, "log": log}
 
     # ---------------------------------------------------------- guides ----

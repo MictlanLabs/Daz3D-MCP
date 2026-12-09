@@ -26,6 +26,27 @@ from daz3d_mcp.paths import config_dir
 from daz3d_mcp.scriptlib import ENTRY_FUNCTION
 
 
+CANDIDATE_KEYS = ("candidates", "similar")
+MAX_CANDIDATES = 10
+
+
+def candidates_of(details: object) -> list[str]:
+    found: list[str] = []
+    if isinstance(details, dict):
+        for key in CANDIDATE_KEYS:
+            value = details.get(key)
+            if isinstance(value, list):
+                found += [str(v) for v in value if isinstance(v, (str, int, float))]
+        inner = details.get("details")
+        if inner is not None and inner is not details:
+            found += candidates_of(inner)
+    unique: list[str] = []
+    for c in found:
+        if c not in unique:
+            unique.append(c)
+    return unique[:MAX_CANDIDATES]
+
+
 class DazError(Exception):
     """An error with a short code and a hint the agent can act on."""
 
@@ -38,6 +59,9 @@ class DazError(Exception):
 
     def __str__(self) -> str:
         text = f"[{self.code}] {self.message}"
+        candidates = candidates_of(self.details)
+        if candidates:
+            text += "\nDid you mean: " + ", ".join(candidates) + "?"
         if self.hint:
             text += f"\nHint: {self.hint}"
         return text

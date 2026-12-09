@@ -55,8 +55,11 @@ content_load(path=items[0].path, target="Ana")
   files, tell the user which product is probably missing.
 - Only .zip and folders are read. Ask the user to unpack .rar or .7z files
   (double click in Finder) and pass the folder.
-- `package_list` shows what was installed; `package_uninstall` removes exactly
-  those files. Ask first.
+- `package_list` shows what was installed; `package_uninstall` removes only
+  the files the package created and that nobody changed since. Files that
+  were already there stay, files it replaced with `overwrite=true` get their
+  earlier version back, and files the user edited stay (`kept_modified`).
+  Ask first.
 - A folder that already holds content (an old library, an external drive):
   `content_add_library(path)`.
 

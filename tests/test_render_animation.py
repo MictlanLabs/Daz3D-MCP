@@ -51,7 +51,9 @@ def test_renders_every_frame_of_the_range(server, bridge, tmp_path):
     res, content = call(server, "render_animation", camera="Cam", max_time=5, out_dir=out.as_posix(),
                         video_format="none", previews=2)
     assert (res["frames"], res["first_frame"], res["last_frame"], res["rendered"], res["kept"]) == (10, 0, 9, 10, 0)
-    assert sorted(p.name for p in out.iterdir()) == [f"frame_{i:04d}.png" for i in range(10)]
+    assert sorted(p.name for p in out.glob("*.png")) == [f"frame_{i:04d}.png" for i in range(10)]
+    assert sorted(json.loads((out / "render-manifest.json").read_text())["outputs"]) == sorted(
+        f"frame_{i:04d}.png" for i in range(10))
     done = renders(bridge)
     assert [r["frame"] for r in done] == list(range(10))
     assert {(r["camera"], r["max_time"]) for r in done} == {("Cam", 5)}
@@ -108,3 +110,85 @@ def test_render_one_frame(server, bridge, tmp_path):
     res, _ = call(server, "render", out_path=(tmp_path / "f12.png").as_posix(), frame=12)
     assert res["frame"] == 12 and renders(bridge)[-1]["frame"] == 12
     assert call(server, "anim_timeline")[0]["frame"] == 3
+
+
+def _anim(server, out, **extra):
+    args = dict(out_dir=out.as_posix(), video_format="none", previews=0, max_time=5)
+    args.update(extra)
+    return call(server, "render_animation", **args)[0]
+
+
+def test_empty_or_cut_frames_are_rendered_again(server, bridge, tmp_path):
+    call(server, "anim_timeline", end_frame=3)
+    out = tmp_path / "anim"
+    first = _anim(server, out)
+    assert (first["rendered"], first["kept"]) == (4, 0)
+    (out / "frame_0001.png").write_bytes(b"")
+    cut = (out / "frame_0002.png").read_bytes()
+    (out / "frame_0002.png").write_bytes(cut[: len(cut) // 2])
+    again = _anim(server, out)
+    assert (again["rendered"], again["kept"], again["redone_broken"]) == (2, 2, 2)
+    assert [r["frame"] for r in renders(bridge)][-2:] == [1, 2]
+    assert (out / "frame_0001.png").stat().st_size > 0
+    third = _anim(server, out)
+    assert (third["rendered"], third["kept"]) == (0, 4)
+
+
+def test_frames_from_other_settings_or_camera_are_rendered_again(server, bridge, tmp_path):
+    call(server, "camera_create", label="Cam A", position=[0, 150, 300], look_at=[0, 100, 0])
+    call(server, "camera_create", label="Cam B", position=[200, 150, 300], look_at=[0, 100, 0])
+    call(server, "anim_timeline", end_frame=2)
+    out = tmp_path / "anim"
+    _anim(server, out, camera="Cam A")
+    same = _anim(server, out, camera="Cam A")
+    assert (same["rendered"], same["kept"]) == (0, 3)
+    other_cam = _anim(server, out, camera="Cam B")
+    assert (other_cam["rendered"], other_cam["redone_out_of_date"]) == (3, 3)
+    assert {r["camera"] for r in renders(bridge)[-3:]} == {"Cam B"}
+    other_time = _anim(server, out, camera="Cam B", max_time=9)
+    assert (other_time["rendered"], other_time["redone_out_of_date"]) == (3, 3)
+
+
+def test_frames_the_manifest_does_not_know_are_rendered_again(server, bridge, tmp_path):
+    call(server, "anim_timeline", end_frame=1)
+    out = tmp_path / "anim"
+    out.mkdir()
+    png(out / "frame_0000.png")
+    res = _anim(server, out)
+    assert (res["rendered"], res["kept"], res["redone_out_of_date"]) == (2, 0, 1)
+
+
+def test_frames_replaced_after_rendering_are_rendered_again(server, bridge, tmp_path):
+    call(server, "anim_timeline", end_frame=1)
+    out = tmp_path / "anim"
+    _anim(server, out)
+    png(out / "frame_0001.png", shade=200)
+    res = _anim(server, out)
+    assert (res["rendered"], res["kept"]) == (1, 1)
+
+
+def test_a_render_that_writes_an_empty_file_is_not_recorded(server, bridge, tmp_path, monkeypatch):
+    call(server, "anim_timeline", end_frame=3)
+    out = tmp_path / "anim"
+    monkeypatch.setenv("DAZMCP_FAKE_EMPTY_RENDER_FRAME", "2")
+    with pytest.raises(Exception, match=r"Frame 2 failed.*empty \(0 bytes\)"):
+        _anim(server, out)
+    manifest = json.loads((out / "render-manifest.json").read_text())["outputs"]
+    assert sorted(manifest) == ["frame_0000.png", "frame_0001.png"]
+    monkeypatch.delenv("DAZMCP_FAKE_EMPTY_RENDER_FRAME")
+    res = _anim(server, out)
+    assert (res["rendered"], res["kept"]) == (2, 2)
+
+
+def test_saving_other_changes_to_the_scene_makes_frames_out_of_date(server, bridge, tmp_path):
+    scene = tmp_path / "walk.duf"
+    call(server, "anim_timeline", end_frame=1)
+    call(server, "scene_save", path=scene.as_posix())
+    out = tmp_path / "anim"
+    _anim(server, out)
+    kept = _anim(server, out)
+    assert kept["kept"] == 2
+    call(server, "camera_create", label="Extra", position=[0, 100, 100], look_at=[0, 100, 0])
+    call(server, "scene_save", overwrite=True)
+    res = _anim(server, out)
+    assert (res["rendered"], res["redone_out_of_date"]) == (2, 2)

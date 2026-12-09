@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from daz3d_mcp.client import DazClient
 from daz3d_mcp.content import KINDS, ContentIndex, thumbnail_of
-from daz3d_mcp import cull_tools, refit, video
+from daz3d_mcp import cull_tools, refit, render_outputs, video
 from daz3d_mcp.paths import config_dir
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -151,7 +151,9 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
         folder: Annotated[str | None, Field(description="Only inside this library folder, e.g. "
                                                         "'People/Genesis 9/Poses'.")] = None,
         limit: Annotated[int, Field(ge=1, le=200)] = 20,
-        offset: Annotated[int, Field(ge=0)] = 0,
+        offset: Annotated[int, Field(ge=0, description="Where the page starts: pass next_offset from the "
+                                                       "previous page (it counts files looked at, not "
+                                                       "results).")] = 0,
         refresh_index: Annotated[bool, Field(description="Rebuild the index (after installing content).")] = False,
     ) -> dict:
         """Searches the installed content: figures, characters, clothing, hair, poses, materials, props,
@@ -837,8 +839,10 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                                                                                  "Studio ships one).")] = "mp4",
         fps: Annotated[float | None, Field(gt=0, le=240, description="Video frame rate; default timeline "
                                                                      "fps / step.")] = None,
-        resume: Annotated[bool, Field(description="Keep frames already in out_dir and render only the missing "
-                                                  "ones (to continue a stopped render).")] = True,
+        resume: Annotated[bool, Field(description="Keep the frames this tool already rendered in out_dir for "
+                                                  "the same saved scene, camera and settings, and render the "
+                                                  "missing, broken or out-of-date ones (to continue a stopped "
+                                                  "render).")] = True,
         previews: Annotated[int, Field(ge=0, le=6, description="Frames to return as images.")] = 3,
         preview_size: Annotated[int, Field(ge=64, le=2048)] = 512,
         cull: Annotated[bool, Field(description="Leave out what the camera sees at none of the frames "
@@ -870,10 +874,21 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
             if taken:
                 raise ToolError(f"{len(taken)} frames already exist in {folder}. Pass resume=true to keep "
                                 "them, or another out_dir.")
-        todo = [f for f in frames if not files[f].exists()]
 
         used = await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
                                                     max_time=max_time, quality=quality))
+        scene = (await call("scene_info", {"max_nodes": 1, "include_hidden": False})).get("scene") or {}
+        signature = render_outputs.fingerprint({
+            "tool": "render_animation",
+            "scene": render_outputs.scene_revision(scene.get("filename")),
+            "camera": camera or scene.get("viewport_camera"),
+            "settings": render_outputs.settings_key(used),
+        })
+        outputs = render_outputs.RenderManifest(folder)
+        states = {f: outputs.status(files[f], signature=signature) for f in frames}
+        todo = [f for f in frames if states[f] != render_outputs.DONE]
+        redone = {state: sum(1 for f in todo if states[f] == state)
+                  for state in (render_outputs.BROKEN, render_outputs.STALE)}
 
         n_prev = min(previews, len(frames))
         preview_frames = sorted({frames[round(i * (len(frames) - 1) / max(n_prev - 1, 1))]
@@ -888,18 +903,28 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
         cull_frames = cull_tools.sample_frames(frames[0], frames[-1], cull_tools.MAX_SAMPLED_FRAMES)             if len(frames) > 1 else frames
         async with culls.during(cull and bool(todo), cull_tools.cull_args(camera, cull_frames, cull_keep)) as culled:
             for i, f in enumerate(todo):
-                args = _clean(out_path=files[f].as_posix(), camera=camera, frame=f)
+                args = _clean(out_path=files[f].as_posix(), camera=camera, frame=f,
+                              overwrite=True if files[f].exists() else None)
                 if f in preview_frames:
                     pv = captures / f"anim-preview-{int(time.time() * 1000)}-{f}.png"
                     args.update(preview_path=pv.as_posix(), preview_size=preview_size)
                 try:
                     res = await call("render", args, timeout=settings.render_timeout)
                 except ToolError as exc:
+                    outputs.forget(files[f])
                     done = len(frames) - len(todo) + i
                     raise ToolError(f"Frame {f} failed: {exc} {done} of {len(frames)} frames are in {folder}; "
                                     "call render_animation again with this out_dir to continue.") from exc
-                seconds.append(float(res.get("seconds") or 0))
+                problem = render_outputs.image_problem(files[f])
+                if problem is not None:
+                    outputs.forget(files[f])
+                    done = len(frames) - len(todo) + i
+                    raise ToolError(f"Frame {f} failed: Daz Studio reported it done but {files[f].name} is "
+                                    f"{problem}. {done} of {len(frames)} frames are in {folder}; call "
+                                    "render_animation again with this out_dir to continue.")
                 cam_used = res.get("camera") or cam_used
+                outputs.record(files[f], signature=signature, frame=f, camera=cam_used)
+                seconds.append(float(res.get("seconds") or 0))
                 if res.get("preview"):
                     preview_files[f] = Path(res["preview"])
                 try:
@@ -915,6 +940,9 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
             "step": step,
             "rendered": len(todo),
             "kept": len(frames) - len(todo),
+            "redone_broken": redone[render_outputs.BROKEN],
+            "redone_out_of_date": redone[render_outputs.STALE],
+            "manifest": outputs.path.as_posix(),
             "files": f"{name}_####{ext}",
             "camera": cam_used,
             "seconds": round(time.time() - started, 1),
@@ -966,8 +994,10 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
         out_dir: Annotated[str | None, Field(description="Absolute folder; default a new folder in "
                                                          "~/.daz3d-mcp/renders/.")] = None,
         image_format: Literal["png", "jpg"] = "png",
-        resume: Annotated[bool, Field(description="Keep images already in out_dir and render only the "
-                                                  "missing ones (faces, gazes and cameras are still set).")] = True,
+        resume: Annotated[bool, Field(description="Keep the images this tool already rendered in out_dir "
+                                                  "for the same saved scene, settings, beat and framing, and "
+                                                  "render the missing, broken or out-of-date ones (faces, gazes "
+                                                  "and cameras are still set).")] = True,
         only: Annotated[list[int] | None, Field(description="Render just these beat numbers (1-based), e.g. "
                                                             "to redo one; the others still set their faces "
                                                             "so the state carries over.")] = None,
@@ -1008,7 +1038,25 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                                                     max_time=max_time, quality=quality))
         captures = config_dir() / "captures"
         captures.mkdir(parents=True, exist_ok=True)
-        todo = [i for i in range(n_beats) if i + 1 in wanted and not files[i].exists()]
+        scene = (await call("scene_info", {"max_nodes": 1, "include_hidden": False})).get("scene") or {}
+        shared = {"tool": "render_shots", "camera": camera,
+                  "scene": render_outputs.scene_revision(scene.get("filename")),
+                  "settings": render_outputs.settings_key(used)}
+        outputs = render_outputs.RenderManifest(folder)
+        specs: list[str] = []
+        face_state: dict[str, object] = {}
+        gaze_state: dict[str, object] = {}
+        for b in beats:
+            face_state.update({fig: spec.model_dump() if isinstance(spec, BaseModel) else spec
+                               for fig, spec in (b.faces or {}).items()})
+            gaze_state.update({fig: spec.model_dump() if isinstance(spec, BaseModel) else spec
+                               for fig, spec in (b.gaze or {}).items()})
+            shot = b.model_dump(exclude={"name", "line", "faces", "gaze"})
+            specs.append(render_outputs.fingerprint({**shared, "shot": shot, "faces": dict(face_state),
+                                                     "gaze": dict(gaze_state)}))
+        states = {i: outputs.status(files[i], spec=specs[i]) for i in range(n_beats) if i + 1 in wanted}
+        todo = [i for i, state in states.items() if state != render_outputs.DONE]
+        redone = {render_outputs.BROKEN: 0, render_outputs.STALE: 0}
         show = set(todo[:previews])
         shown: dict[int, Path] = {}
         manifest: list[dict[str, Any]] = []
@@ -1051,8 +1099,15 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                 "shot": b.shot, "looks": cam.get("looks"), "line": b.line,
                 "camera": {k: cam.get(k) for k in ("position", "rotation", "focal_length", "looking_at")},
             }
-            if i in todo:
-                args = _clean(out_path=files[i].as_posix(), camera=camera)
+            framing = render_outputs.fingerprint(entry["camera"])
+            state = states.get(i)
+            if state == render_outputs.DONE:
+                state = outputs.status(files[i], spec=specs[i], framing=framing)
+            if state is not None and state != render_outputs.DONE:
+                if state in redone:
+                    redone[state] += 1
+                args = _clean(out_path=files[i].as_posix(), camera=camera,
+                              overwrite=True if files[i].exists() else None)
                 if i in show:
                     pv = captures / f"shot-preview-{int(time.time() * 1000)}-{n}.png"
                     args.update(preview_path=pv.as_posix(), preview_size=preview_size)
@@ -1060,8 +1115,16 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                     async with culls.during(cull, cull_tools.cull_args(camera, None, cull_keep)) as culled:
                         res = await call("render", args, timeout=settings.render_timeout)
                 except ToolError as exc:
+                    outputs.forget(files[i])
                     raise ToolError(f"Beat {n} ({b.name}) failed: {exc} {rendered} new images are in "
                                     f"{folder}; call render_shots again with this out_dir to continue.") from exc
+                problem = render_outputs.image_problem(files[i])
+                if problem is not None:
+                    outputs.forget(files[i])
+                    raise ToolError(f"Beat {n} ({b.name}) failed: Daz Studio reported it done but "
+                                    f"{files[i].name} is {problem}. {rendered} new images are in {folder}; "
+                                    "call render_shots again with this out_dir to continue.")
+                outputs.record(files[i], spec=specs[i], framing=framing, beat=n, name=b.name)
                 if culled:
                     entry["cull"] = {"hidden": len(culled.get("hidden", [])),
                                      "facets_saved_percent": (culled.get("savings") or {}).get("percent")}
@@ -1071,7 +1134,8 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                     shown[i] = Path(res["preview"])
                 entry["seconds"] = res.get("seconds")
                 try:
-                    await ctx.report_progress(rendered, len(todo), f"beat {n} {b.name} ({rendered}/{len(todo)})")
+                    total = max(len(todo), rendered)
+                    await ctx.report_progress(rendered, total, f"beat {n} {b.name} ({rendered}/{total})")
                 except Exception:  # progress is optional; not every client asks for it
                     pass
             entry["exists"] = files[i].exists()
@@ -1084,8 +1148,11 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
             "folder": folder.as_posix(),
             "beats": n_beats,
             "rendered": rendered,
-            "kept": sum(1 for i in range(n_beats) if i + 1 in wanted and i not in todo),
+            "kept": len(wanted) - rendered,
+            "redone_broken": redone[render_outputs.BROKEN],
+            "redone_out_of_date": redone[render_outputs.STALE],
             "manifest": manifest_path.as_posix(),
+            "render_manifest": outputs.path.as_posix(),
             "looks": [f"{e['beat']} {e['subject']}: {e['looks']}" for e in manifest],
             "seconds": round(time.time() - started, 1),
             "settings": used,

@@ -65,8 +65,8 @@ def test_search(tmp_path):
 def test_paging(tmp_path):
     _, idx = _index(tmp_path)
     first = idx.search(kind="clothing", limit=2)
-    assert first["more"] and first["next_offset"] == 2
-    rest = idx.search(kind="clothing", limit=50, offset=2)
+    assert first["more"] and first["next_offset"] >= 2
+    rest = idx.search(kind="clothing", limit=50, offset=first["next_offset"])
     names = [r["name"] for r in first["results"] + rest["results"]]
     assert len(names) == len(set(names)) == 5
 
@@ -91,3 +91,52 @@ def test_resolve_relative_paths(tmp_path):
     assert idx.resolve("People/Genesis 9/Genesis 9.duf") == lib / "People/Genesis 9/Genesis 9.duf"
     assert idx.resolve("nope.duf") is None
     assert idx.kind_for(lib / "People/Genesis 9/Poses/Waving.duf") == "pose"
+
+
+def _walk(idx, **query):
+    found, offsets, offset = [], [], 0
+    for _ in range(50):
+        page = idx.search(offset=offset, **query)
+        found += page["results"]
+        if not page["more"]:
+            return found, offsets
+        assert page["next_offset"] > offset
+        offsets.append(page["next_offset"])
+        offset = page["next_offset"]
+    raise AssertionError("paging did not end")
+
+
+def test_cursor_moves_past_candidates_that_do_not_match(tmp_path):
+    from daz3d_mcp import content
+    lib = tmp_path / "lib"
+    scenes = lib / "Scenes" / "Many"
+    scenes.mkdir(parents=True)
+    for i in range(3000):
+        (scenes / f"Scene {i:04d}.duf").write_text('{"asset_info": {"type": "scene"}}')
+    pose = lib / "People" / "Genesis 9" / "Poses" / "Zz Last Pose.duf"
+    pose.parent.mkdir(parents=True)
+    pose.write_text('{"asset_info": {"type": "preset_pose"}}')
+    idx = ContentIndex([str(lib)], cache_path=tmp_path / "index.json").load()
+    first = idx.search(kind="pose")
+    assert first["results"] == [] and first["more"]
+    assert first["next_offset"] == content.MAX_HEADER_READS == 3000
+    found, offsets = _walk(idx, kind="pose")
+    assert [r["name"] for r in found] == ["Zz Last Pose"]
+    assert offsets == sorted(set(offsets))
+
+
+def test_pages_cover_every_match_once(tmp_path, monkeypatch):
+    from daz3d_mcp import content
+    lib = tmp_path / "lib"
+    folder = lib / "Props" / "Mixed"
+    folder.mkdir(parents=True)
+    for i in range(40):
+        kind = "prop" if i % 3 == 0 else "scene"
+        (folder / f"Item {i:02d}.duf").write_text(f'{{"asset_info": {{"type": "{kind}"}}}}')
+    monkeypatch.setattr(content, "MAX_HEADER_READS", 7)
+    idx = ContentIndex([str(lib)], cache_path=tmp_path / "index.json").load()
+    found, _ = _walk(idx, kind="prop", limit=2)
+    names = [r["name"] for r in found]
+    assert len(names) == len(set(names)) == 14
+    everything, _ = _walk(idx, limit=6)
+    assert len(everything) == 40

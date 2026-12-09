@@ -197,8 +197,9 @@ DazMcp.requireNode = function (ref, what) {
 		if (DazMcp.lower(all[i].getLabel()) === DazMcp.lower(ref)) { return all[i]; }
 		if (DazMcp.lower(all[i].getLabel()).indexOf(DazMcp.lower(ref)) >= 0) { near.push(all[i].getLabel()); }
 	}
+	near = near.slice(0, 10);
 	throw DazMcp.fail("not_found", "No node labeled " + ref + " in the scene.",
-		{ similar: near.slice(0, 10) });
+		{ ref: String(ref), candidates: near, similar: near });
 };
 
 // The figure that owns a bone, or that a clothing item is fitted to.
