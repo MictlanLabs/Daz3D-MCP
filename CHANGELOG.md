@@ -12,6 +12,10 @@ noted below when it changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- In a new scene, resuming `render_animation` or `render_shots` rendered every image again: the first render makes Daz Studio add its Tonemapper Options node, so the render settings recorded with each image gained an exposure block and no longer matched. Both tools now create that node before reading the settings, so the first and later runs record the same settings.
+
 ## [1.0.4] - 2026-12-09
 
 ### Fixed

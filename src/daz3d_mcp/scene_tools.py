@@ -876,7 +876,7 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                                 "them, or another out_dir.")
 
         used = await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
-                                                    max_time=max_time, quality=quality))
+                                                    max_time=max_time, quality=quality, ensure_tonemapper=True))
         scene = (await call("scene_info", {"max_nodes": 1, "include_hidden": False})).get("scene") or {}
         signature = render_outputs.fingerprint({
             "tool": "render_animation",
@@ -1035,7 +1035,7 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                                 "resume=true to keep them, or another out_dir.")
 
         used = await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
-                                                    max_time=max_time, quality=quality))
+                                                    max_time=max_time, quality=quality, ensure_tonemapper=True))
         captures = config_dir() / "captures"
         captures.mkdir(parents=True, exist_ok=True)
         scene = (await call("scene_info", {"max_nodes": 1, "include_hidden": False})).get("scene") or {}
