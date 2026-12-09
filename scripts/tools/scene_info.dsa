@@ -15,7 +15,19 @@ function dazmcpTool(args) {
 	var nodes = [];
 	var counts = {};
 	var truncated = false;
-	var i, node, type, parent, entry, box, followTarget;
+	var byLabel = {};
+	var shared = {};
+	var i, node, type, parent, entry, box, followTarget, label;
+
+	for (i = 0; i < all.length; i++) {
+		if (DazMcp.isBone(all[i])) { continue; }
+		label = String(all[i].getLabel());
+		if (!byLabel.hasOwnProperty(label)) { byLabel[label] = []; }
+		byLabel[label].push(DazMcp.refOf(all[i]));
+	}
+	for (label in byLabel) {
+		if (byLabel.hasOwnProperty(label) && byLabel[label].length > 1) { shared[label] = byLabel[label]; }
+	}
 
 	for (i = 0; i < all.length; i++) {
 		node = all[i];
@@ -28,11 +40,14 @@ function dazmcpTool(args) {
 
 		parent = node.getNodeParent();
 		entry = {
+			ref: DazMcp.refOf(node),
 			label: node.getLabel(),
 			name: node.getName(),
+			path: DazMcp.pathOf(node),
 			type: type,
 			class: DazMcp.className(node),
 			parent: parent ? parent.getLabel() : null,
+			parent_ref: parent ? DazMcp.refOf(parent) : null,
 			visible: node.isVisible(),
 			selected: node.isSelected(),
 			position_ws: DazMcp.vec(node.getWSPos()),
@@ -57,6 +72,7 @@ function dazmcpTool(args) {
 			try {
 				followTarget = node.getFollowTarget();
 				entry.fitted_to = followTarget ? followTarget.getLabel() : null;
+				entry.fitted_to_ref = followTarget ? DazMcp.refOf(followTarget) : null;
 			} catch (e2) { /* ignore */ }
 		}
 
@@ -67,6 +83,8 @@ function dazmcpTool(args) {
 		if (type === "camera") {
 			try { entry.focal_length = DazMcp.round(node.getFocalLength()); } catch (e4) { /* ignore */ }
 		}
+
+		if (shared.hasOwnProperty(String(node.getLabel()))) { entry.label_shared = true; }
 
 		nodes.push(entry);
 	}
@@ -88,6 +106,7 @@ function dazmcpTool(args) {
 		},
 		counts: counts,
 		nodes: nodes,
+		shared_labels: shared,
 		truncated: truncated
 	};
 }

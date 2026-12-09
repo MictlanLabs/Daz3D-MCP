@@ -40,6 +40,11 @@ this by default for final renders of big scenes and for every render on a CPU.
 - `scene_save` puts hidden nodes back for the save and hides them again after,
   so a saved scene never keeps them switched off. Opening or clearing a scene
   forgets the record.
+- The record belongs to one Daz Studio session and to the nodes it hid (id,
+  internal name and class). If the user opened another scene from the
+  interface or restarted Daz Studio, restore changes nothing and answers
+  `skipped` with the `orphaned` labels: tell the user, because a scene saved
+  from the interface during the cull may keep those nodes out of the render.
 - For an animation pass `start_frame`/`end_frame` (and `samples`, default 12
   frames spread over the range): a node seen at any of them stays.
 

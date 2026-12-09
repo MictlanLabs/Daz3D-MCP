@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 import urllib.request
@@ -309,6 +310,64 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
+def _show(data: dict[str, object], as_json: bool, lines: list[str]) -> None:
+    if as_json:
+        _print(json.dumps(data, indent=2, ensure_ascii=False))
+        return
+    for line in lines:
+        _print(line)
+
+
+def cmd_catalog(args: argparse.Namespace) -> int:
+    import anyio
+
+    from daz3d_mcp.server import create_server
+    from daz3d_mcp.usage import catalog_size
+
+    data = anyio.run(catalog_size, create_server())
+    lines = [f"{data['tools']} tools, {data['bytes']:,} bytes as tools/list returns them "
+             f"({data['names_descriptions_inputs_bytes']:,} bytes of names, descriptions and input schemas).",
+             f"Descriptions {data['description_bytes']:,} B, input schemas {data['input_schema_bytes']:,} B, "
+             f"output schemas {data['output_schema_bytes']:,} B.", "Largest tools:"]
+    lines += [f"  {row['tool']:<24} {row['bytes']:>7,} B" for row in data["largest"]]
+    _show(data, args.json, lines)
+    return 0
+
+
+def cmd_usage(args: argparse.Namespace) -> int:
+    from daz3d_mcp.usage import read_calls, summarize
+
+    data = summarize(read_calls(days=args.days))
+    if not data["calls"]:
+        _print("No tool calls recorded yet (~/.daz3d-mcp/usage). Use an agent with the MCP and run this again.")
+        return 0
+    lines = [f"{data['calls']} calls in {data['sessions']} sessions ({data['calls_per_session']} per session), "
+             f"{data['distinct_tools']} different tools.",
+             f"Errors {data['errors']}, retries {data['retries']} ({data['retry_rate']:.1%}), run_script "
+             f"{data['run_script_calls']} ({data['run_script_share']:.1%}).", "Most used:"]
+    lines += [f"  {t['tool']:<24} {t['calls']:>5} calls  {t['errors']:>4} errors  {t['retries']:>4} retries  "
+              f"{t['avg_seconds']:>7} s" for t in data["tools"][:args.top]]
+    if data["error_codes"]:
+        lines.append("Error codes: " + ", ".join(f"{k} {v}" for k, v in data["error_codes"].items()))
+    _show(data, args.json, lines)
+    return 0
+
+
+def cmd_jobs(args: argparse.Namespace) -> int:
+    from daz3d_mcp.jobs import JobStore, summary
+
+    store = JobStore()
+    if args.stop is not None:
+        out = store.request_stop(args.stop or None)
+        _show(out, args.json, [str(out.get("note"))])
+        return 0
+    found = [summary(j) for j in store.all()[:args.top]]
+    lines = [f"{j['id']}  {j['status']:<9} {j.get('done', 0)}/{j.get('total', '?')}  {j.get('folder', '')}"
+             for j in found] or ["No render jobs yet."]
+    _show({"jobs": found}, args.json, lines)
+    return 0
+
+
 # ------------------------------------------------------------------ serve --
 def cmd_serve(args: argparse.Namespace) -> int:
     global _SERVING
@@ -343,6 +402,20 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--client", action="append", metavar="NAME")
 
     sub.add_parser("doctor", help="Check Daz Studio, the bridge and the agents.")
+
+    c = sub.add_parser("catalog", help="Measure the tool catalog an agent receives (tools/list).")
+    c.add_argument("--json", action="store_true")
+
+    m = sub.add_parser("usage", help="Summarize recorded tool calls: counts, errors, retries, run_script.")
+    m.add_argument("--days", type=int, default=None, help="Only the last N days.")
+    m.add_argument("--top", type=int, default=20)
+    m.add_argument("--json", action="store_true")
+
+    j = sub.add_parser("jobs", help="List render jobs, or stop one after the image in progress.")
+    j.add_argument("--stop", nargs="?", const="", default=None, metavar="JOB_ID",
+                   help="Stop this job (or the running one).")
+    j.add_argument("--top", type=int, default=10)
+    j.add_argument("--json", action="store_true")
     return p
 
 
@@ -355,5 +428,8 @@ def main(argv: list[str] | None = None) -> None:
         "install": cmd_install,
         "uninstall": cmd_uninstall,
         "doctor": cmd_doctor,
+        "catalog": cmd_catalog,
+        "usage": cmd_usage,
+        "jobs": cmd_jobs,
     }
     sys.exit(handlers[args.command](args))

@@ -12,7 +12,21 @@ noted below when it changes.
 
 ## [Unreleased]
 
+### Added
+
+- Node refs: `scene_info` gives every node a `ref` (`#<element id>`), a `path` (`Figure/Item`, bones left out), `parent_ref` and `fitted_to_ref`, and lists labels used by more than one node in `shared_labels`. Every tool that takes a node label also takes a ref, which keeps pointing at the node after a rename until the scene is replaced or Daz Studio closes, or a path. `node_set` returns the node's ref and path.
+- Render jobs: `render_animation` and `render_shots` run as a job with an id (`job_id` in the result and in each progress message) kept in `~/.daz3d-mcp/jobs/` with its status, images done, the frame or beat in progress and a heartbeat. `render_job_status` reads it from any client and marks a job whose server stopped answering as `abandoned`; `render_job_stop` (or `daz3d-mcp jobs --stop`) stops it after the frame or shot in progress, without cutting an Iray render short, and the same call with the same `out_dir` resumes. A stopped `render_animation` makes no video and a stopped `render_shots` does not rewrite `shots.json`.
+- Usage measurement: the server writes each tool call (tool, argument names, seconds, error code, whether it retries a call that failed in the last 5 minutes; never argument values) to `~/.daz3d-mcp/usage/` (setting `record_usage`, or `DAZ3D_MCP_RECORD_USAGE=0`). `daz3d-mcp usage` sums calls, errors, retries and `run_script` share; `daz3d-mcp catalog` measures the tool catalog `tools/list` returns.
+
+### Changed
+
+- A label shared by several nodes (two figures wearing the same shirt) is no longer resolved to the first one: the call fails with `ambiguous`, with each match's ref, path, parent and figure as `candidates` and `details.matches`. Bones never make a label ambiguous.
+- While a render job runs, `scene_new`, `scene_open`, `render`, `render_settings` (when changing something), `camera_shot`, `render_cull` (hide or restore) and a second render job fail with `render_job_running`, so one job drives the camera and the scene of its batch.
+
 ### Fixed
+
+- `render_cull` restore could switch on nodes of another scene: its record kept only node ids and labels, and when an id was gone it looked the label up in whatever scene was open, for example after opening another scene from the Daz Studio interface. The record (`~/.daz3d-mcp/cull-active.json`, version 2) is now written atomically and bound to the Daz Studio session and to each node's id, internal name and class. Restore, a new hide and `scene_save` only touch nodes that still match; when none match, or Daz Studio was restarted, they change nothing and move the record to `cull-orphaned.json`, which keeps the last 20 (`skipped`, `orphaned`). Records written by older versions are still restored by id and label.
+- Node identity read the element id with `getElementID()`, which Daz Studio 6 does not have (it has the `elementID` property). Every id fell back to `name|label`, so nodes sharing a name and label (the eyebrows of two figures) got the same id in `render_cull` records and content snapshots, and comparing two script wrappers of one node always said they differed. Ids now come from `elementID` (or `getElementID()` on older builds), and a node without one is an error instead of a guess.
 
 - In a new scene, resuming `render_animation` or `render_shots` rendered every image again: the first render makes Daz Studio add its Tonemapper Options node, so the render settings recorded with each image gained an exposure block and no longer matched. Both tools now create that node before reading the settings, so the first and later runs record the same settings.
 
