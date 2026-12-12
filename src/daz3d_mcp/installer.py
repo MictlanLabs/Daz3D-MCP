@@ -277,8 +277,8 @@ def all_clients() -> list[Client]:
                      [home / ".cursor"],
                      # Cursor also reads ~/.claude/skills and ~/.agents/skills.
                      [home / ".cursor" / "skills", home / ".claude" / "skills", home / ".agents" / "skills"]),
-        _json_client("antigravity", "Antigravity", gemini / "antigravity" / "mcp_config.json", "mcpServers",
-                     [gemini / "antigravity"],
+        _json_client("antigravity", "Antigravity", gemini / "config" / "mcp_config.json", "mcpServers",
+                     [gemini / "config", gemini / "antigravity"],
                      [gemini / "antigravity" / "skills", gemini / "skills"]),
         _json_client("gemini-cli", "Gemini CLI", gemini / "settings.json", "mcpServers",
                      [gemini / "settings.json"],

@@ -125,3 +125,17 @@ def test_claude_desktop_store_app_config(fake_home):
     assert cfg["mcpServers"]["daz3d"]["args"] == ["daz3d-mcp"]
     assert cfg["preferences"] == {"x": 1}
     assert not (fake_home / "AppData" / "Roaming" / "Claude" / "claude_desktop_config.json").exists()
+
+
+def test_antigravity_config_path(fake_home):
+    (fake_home / ".gemini" / "antigravity").mkdir(parents=True)
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["install", "--client", "antigravity"])
+    assert exit_info.value.code == 0
+
+    cfg_path = fake_home / ".gemini" / "config" / "mcp_config.json"
+    assert cfg_path.is_file()
+    cfg = json.loads(cfg_path.read_text())
+    assert cfg["mcpServers"]["daz3d"] == {"command": "uvx", "args": ["daz3d-mcp"]}
+    assert not (fake_home / ".gemini" / "antigravity" / "mcp_config.json").exists()
