@@ -18,6 +18,22 @@ presets, Mixamo FBX and mocap BVH), and run DazScript.
 > card, but expect rough edges. Please report problems in
 > [Issues](https://github.com/MictlanLabs/Daz3D-MCP/issues).
 
+## Install with your AI agent
+
+On the Windows 10 or 11 x64 PC where you have Daz Studio 6, paste this
+message into an agent that can run PowerShell commands.
+
+```text
+Set up Daz3D-MCP for this agent, including uv if needed. Follow the guide you get by running curl.exe -fsSL https://raw.githubusercontent.com/MictlanLabs/Daz3D-MCP/main/prompts/agent-setup.md
+```
+
+The agent installs the bridge, registers the MCP server for this client,
+adds skills where supported and checks the connection. Save your work before
+closing Daz Studio. Windows may ask you to approve the plugin installation.
+
+[Read the agent guide](https://github.com/MictlanLabs/Daz3D-MCP/blob/main/prompts/agent-setup.md)
+or [install it yourself](#install).
+
 ## Examples
 
 Every image here was rendered in Daz Studio by an AI agent using these tools.

@@ -19,6 +19,22 @@ ejecutar DazScript.
 > tarjeta NVIDIA, pero puede tener detalles por pulir. Reporta los problemas en
 > [Issues](https://github.com/MictlanLabs/Daz3D-MCP/issues).
 
+## Instalación con tu agente de IA
+
+En la PC con Windows 10 u 11 de 64 bits (x64) donde tienes Daz Studio 6,
+pega este mensaje en un agente que pueda ejecutar comandos de PowerShell.
+
+```text
+Configura Daz3D-MCP para este agente e instala uv si hace falta. Sigue la guía que obtengas al ejecutar curl.exe -fsSL https://raw.githubusercontent.com/MictlanLabs/Daz3D-MCP/main/prompts/agent-setup.md
+```
+
+El agente instala el plugin puente, registra el servidor MCP en este cliente,
+agrega las skills si son compatibles y comprueba la conexión. Guarda tu trabajo
+antes de cerrar Daz Studio. Windows puede pedirte permiso para instalar el plugin.
+
+Puedes [leer la guía del agente](https://github.com/MictlanLabs/Daz3D-MCP/blob/main/prompts/agent-setup.md)
+o [hacer la instalación manual](#instalación).
+
 ## Ejemplos
 
 Todas estas imágenes las renderizó en Daz Studio un agente de IA con estas herramientas.
