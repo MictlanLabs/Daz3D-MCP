@@ -199,7 +199,10 @@ settings, token and content index.
 
 ## How it works
 
-![Architecture: AI agents talk MCP over stdio to the daz3d-mcp Python server, which sends DazScript to the bridge plugin inside Daz Studio; Iray renders on the NVIDIA GPU](https://raw.githubusercontent.com/MictlanLabs/Daz3D-MCP/main/docs/images/architecture-diagram.svg)
+<picture>
+  <source srcset="docs/images/architecture-diagram.svg" type="image/svg+xml">
+  <img src="https://raw.githubusercontent.com/MictlanLabs/Daz3D-MCP/main/docs/images/architecture-diagram.svg" alt="An AI agent queries Daz Studio through Daz3D-MCP. In a simulated scene, the server reports that both feet are 2.4 cm below the floor. The agent adjusts the pose and verifies that both feet touch the floor.">
+</picture>
 
 - **Bridge plugin** (`bridge/`, C++): a tiny server inside Daz Studio. It only
   listens on `127.0.0.1`, needs a token and runs DazScript on the main thread.

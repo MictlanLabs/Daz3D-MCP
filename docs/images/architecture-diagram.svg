@@ -1,302 +1,183 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title description">
-  <title id="title">Daz3D-MCP architecture</title>
-  <desc id="description">You describe a scene in plain language to Claude Code, Claude Desktop, Codex, Cursor, Antigravity, or any MCP client. The client connects via MCP over stdio to the Python daz3d-mcp server, which runs with uvx and provides 65 tools, skills, and a content index. The server uses TCP at 127.0.0.1:18640 to reach the bridge plugin inside Daz Studio 6, or uses a dashed no-plugin fallback path directly to DAZ Script. DAZ Script controls the scene, and the Iray renderer uses an NVIDIA GPU with denoising. Outputs are PNG renders, numbered dialogue shots with shots.json, and MP4 or GIF animations, ready for games and visual novels. Install: uvx daz3d-mcp setup + install --all. Windows 10/11.</desc>
-
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="en" width="894" height="1509" viewBox="0 0 894 1509" role="img" aria-labelledby="title description">
+  <title id="title">How an AI agent communicates with Daz3D-MCP</title>
+  <desc id="description">The agent queries Daz Studio through Daz3D-MCP. In the simulated example, fit_check reports that both feet are 2.4 cm below the floor. The agent adjusts the legs, checks that both feet are at Y = 0 and reviews a viewport capture before optionally rendering the scene.</desc>
   <defs>
-    <style>
-      text { font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; fill: #eef3fc; }
-      .title { font-size: 53px; font-weight: 700; letter-spacing: -1.3px; }
-      .subtitle { font-size: 26px; font-weight: 400; fill: #aabad1; }
-      .heading { font-size: 28px; font-weight: 700; letter-spacing: -.45px; }
-      .label { font-size: 22px; font-weight: 600; }
-      .body { font-size: 21px; }
-      .secondary { fill: #b9c7db; }
-      .small { font-size: 20px; }
-      .mono { font-family: Consolas, 'Liberation Mono', monospace; }
-      .protocol { font-size: 19px; font-weight: 600; fill: #9cece8; }
-      .fallback-label { font-size: 19px; fill: #c3ccdd; }
-      .panel { fill: #111927; stroke: #303f54; stroke-width: 1.4; }
-      .card { fill: #192437; stroke: #2a3a50; stroke-width: 1.1; }
-      .rule { stroke: #2a384c; stroke-width: 1.2; }
-      .icon-tile { fill: #1b2c3d; }
-      .icon { color: #99e5e0; }
-      .module-icon { color: #bdb5fa; }
-      .flow { fill: none; stroke: #79e9e2; stroke-width: 2.5; marker-end: url(#arrow); }
-      .glow { fill: none; stroke: #48e1dd; stroke-width: 6; opacity: .44; filter: url(#soft-glow); }
-      .fallback { fill: none; stroke: #a6b6cc; stroke-width: 1.6; stroke-dasharray: 5 6; marker-end: url(#arrow-muted); }
-      .internal { fill: none; stroke: #8593b5; stroke-width: 1.5; marker-end: url(#arrow-internal); }
-      .shot-number { fill: #f5f5ff; font-size: 15px; font-weight: 700; }
-    </style>
-
-    <filter id="soft-glow" filterUnits="userSpaceOnUse" x="240" y="219" width="1020" height="552" color-interpolation-filters="sRGB">
-      <feGaussianBlur stdDeviation="4.5"/>
-    </filter>
-    <marker id="arrow" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M1 1l10 5-10 5z" fill="#79e9e2"/>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+      <path d="M0 0L8 4L0 8Z" fill="#385674"/>
     </marker>
-    <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M1 1l8 4-8 4z" fill="#a6b6cc"/>
-    </marker>
-    <marker id="arrow-internal" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M1 1l6 3-6 3z" fill="#8593b5"/>
-    </marker>
-
-    <symbol id="icon-flow" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="2" y="9" width="6" height="6" rx="1.3"/><rect x="16" y="2" width="6" height="6" rx="1.3"/><rect x="16" y="16" width="6" height="6" rx="1.3"/>
-        <path d="M8 12h4m4-7h-2a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"/>
-      </g>
-    </symbol>
-    <symbol id="icon-message" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8.5L6 21v-3.5H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z"/>
-        <path d="M7 9h10M7 13h6"/>
-      </g>
-    </symbol>
-    <symbol id="icon-server" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-        <rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/>
-        <path d="M7 7.5h1m-1 9h1m5-9h4m-4 9h4"/>
-      </g>
-    </symbol>
-    <symbol id="icon-terminal" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>
-      </g>
-    </symbol>
-    <symbol id="icon-book" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 6c-2.5-2-5-2.5-9-2v14c4-.5 6.5 0 9 2 2.5-2 5-2.5 9-2V4c-4-.5-6.5 0-9 2zm0 0v14"/>
-      </g>
-    </symbol>
-    <symbol id="icon-index" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M4 9V6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v1"/><rect x="3" y="9" width="18" height="11" rx="2"/><path d="M9 14h6"/>
-      </g>
-    </symbol>
-    <symbol id="icon-cube" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <path d="m12 2.5 9 5.2v8.6L12 21.5l-9-5.2V7.7zM3 7.7l9 5.2 9-5.2m-9 5.2v8.6"/>
-      </g>
-    </symbol>
-    <symbol id="icon-plug" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4M4 8h16"/>
-      </g>
-    </symbol>
-    <symbol id="icon-aperture" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="9"/><path d="M10 3.3 15 12m3.4-6.4-5 8.7m7.3-.3h-10m3.3 6.7L9 12m-3.4 6.4 5-8.7M3.3 10h10"/>
-      </g>
-    </symbol>
-    <symbol id="icon-gpu" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="5.5" y="5.5" width="13" height="13" rx="2"/><rect x="9" y="9" width="6" height="6" rx=".7"/>
-        <path d="M9 3v2.5M15 3v2.5M9 18.5V21m6-2.5V21M3 9h2.5M3 15h2.5m13-6H21m-2.5 6H21"/>
-      </g>
-    </symbol>
-    <symbol id="icon-image" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="15.8" cy="9" r="1.4"/><path d="m3 16 5.6-5.6 5.7 5.7 2.5-2.5 4.2 4"/>
-      </g>
-    </symbol>
-    <symbol id="icon-monitor" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/>
-      </g>
-    </symbol>
-
-    <clipPath id="render-clip"><rect width="262" height="76" rx="9"/></clipPath>
-    <clipPath id="shot-clip"><rect width="82" height="62" rx="8"/></clipPath>
-    <pattern id="film-perforations" width="17" height="4" patternUnits="userSpaceOnUse">
-      <rect width="7" height="3" rx="1" fill="#6a6b83"/>
-    </pattern>
   </defs>
-
-  <rect width="1600" height="900" fill="#0b111d"/>
-
-  <g id="header">
-    <rect x="56" y="54" width="50" height="50" rx="13" fill="#18303b" stroke="#2b5159"/>
-    <use href="#icon-flow" x="68" y="66" width="26" height="26" class="icon"/>
-    <text x="124" y="97" class="title">Daz3D-MCP</text>
-    <text x="435" y="96" class="subtitle">Architecture</text>
-    <path d="M56 133H1544" class="rule"/>
+  <g id="panels">
+    <rect x="4" y="4" width="885.1" height="1500.98" rx="10" fill="#F1F5FB" stroke="#B4C5D9"/>
+    <rect x="228.33" y="276.5" width="453.8" height="218" rx="10" fill="#F8F6FF" stroke="#B6A6E7"/>
+    <rect x="187.79" y="539.49" width="555.56" height="178" rx="10" fill="#FFFFFF" stroke="#B4C5D9"/>
+    <rect x="169.91" y="810.49" width="591.31" height="202" rx="10" fill="#FFFFFF" stroke="#B4C5D9"/>
+    <rect x="97.99" y="1105.49" width="735.16" height="178" rx="10" fill="#FFFFFF" stroke="#B4C5D9"/>
+    <rect x="190.52" y="1328.49" width="550.1" height="154" rx="10" fill="#FFFFFF" stroke="#B4C5D9"/>
   </g>
-
-  <g id="agents">
-    <rect x="56" y="174" width="218" height="468" rx="21" class="panel"/>
-    <rect x="74" y="193" width="36" height="36" rx="9" class="icon-tile"/>
-    <use href="#icon-message" x="81" y="200" width="22" height="22" class="icon"/>
-    <text x="121" y="221" class="heading">AI agents</text>
-    <g class="body">
-      <rect x="74" y="246" width="182" height="44" rx="9" class="card"/>
-      <rect x="74" y="299" width="182" height="44" rx="9" class="card"/>
-      <rect x="74" y="352" width="182" height="44" rx="9" class="card"/>
-      <rect x="74" y="405" width="182" height="44" rx="9" class="card"/>
-      <rect x="74" y="458" width="182" height="44" rx="9" class="card"/>
-      <rect x="74" y="511" width="182" height="44" rx="9" class="card"/>
-      <path d="M87 268h5m-5 53h5m-5 53h5m-5 53h5m-5 53h5m-5 53h5" fill="none" stroke="#78bfc2" stroke-width="2" stroke-linecap="round"/>
-      <text x="101" y="275">Claude Code</text>
-      <text x="101" y="328">Claude Desktop</text>
-      <text x="101" y="381">Codex</text>
-      <text x="101" y="434">Cursor</text>
-      <text x="101" y="487">Antigravity</text>
-      <text x="101" y="540">any MCP client</text>
-    </g>
-    <text x="75" y="581" class="small secondary">You describe <tspan x="75" y="604">the scene in </tspan><tspan x="75" y="627">plain language</tspan></text>
+  <g id="connections" stroke="#385674" stroke-width="2" fill="none">
+    <path transform="translate(-4 4)" d="M382.95,82.5L347.13,92.25C311.32,102,239.7,121.5,239.06,140.82C238.41,160.15,308.75,179.3,343.92,188.87L379.09,198.45" marker-end="url(#arrow)"/>
+    <path transform="translate(-4 4)" d="M535.16,199.5L566.81,189.75C598.45,180,661.74,160.5,662.38,141.2C663.02,121.89,601,102.78,569.99,93.23L538.98,83.68" marker-end="url(#arrow)"/>
+    <path transform="translate(-4 4)" d="M298.18,243.5L269.95,247.25C241.73,251,185.28,258.5,157.06,266C128.84,273.5,128.84,281,128.84,288.5C128.84,296,128.84,303.5,128.84,307.25L128.84,311"/>
+    <path transform="translate(-4 4)" d="M364.79,383L364.79,386.08C364.79,389.17,364.79,395.33,373,401.91C381.22,408.48,397.65,415.46,405.87,418.95L414.09,422.44" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+    <path transform="translate(-4 4)" d="M562.72,379L562.72,382.75C562.72,386.5,562.72,394,555.47,401.21C548.22,408.43,533.73,415.35,526.48,418.81L519.23,422.28" marker-end="url(#arrow)" stroke-dasharray="3 3"/>
+    <path transform="translate(-4 4)" d="M411.18,245.14L403.45,248.62C395.72,252.09,380.25,259.05,372.52,266.27C364.79,273.5,364.79,281,364.79,287.83C364.79,294.67,364.79,300.83,364.79,303.92L364.79,307" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+    <path transform="translate(-4 4)" d="M512.68,243.5L521.02,247.25C529.36,251,546.04,258.5,554.38,266C562.72,273.5,562.72,281,562.72,287.83C562.72,294.67,562.72,300.83,562.72,303.92L562.72,307" marker-end="url(#arrow)" stroke-dasharray="3 3"/>
+    <path transform="translate(-4 4)" d="M620.24,244.07L645.58,247.73C670.92,251.38,721.6,258.69,746.94,266.1C772.28,273.5,772.28,281,772.28,287.83C772.28,294.67,772.28,300.83,772.28,303.92L772.28,307" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+    <path transform="translate(-4 4)" d="M469.57,468L469.57,471.75C469.57,475.5,469.57,483,469.57,490.5C469.57,498,469.57,505.5,469.57,512.33C469.57,519.17,469.57,525.33,469.57,528.42L469.57,531.5" marker-end="url(#arrow)"/>
+    <path transform="translate(-4 4)" d="M469.57,713.5L469.57,721.25C469.57,729,469.57,744.5,469.57,759.33C469.57,774.17,469.57,788.33,469.57,795.42L469.57,802.5" marker-end="url(#arrow)"/>
+    <path transform="translate(-4 4)" d="M469.57,1008.5L469.57,1016.25C469.57,1024,469.57,1039.5,469.57,1054.33C469.57,1069.17,469.57,1083.33,469.57,1090.42L469.57,1097.5" marker-end="url(#arrow)"/>
+    <path transform="translate(-4 4)" d="M469.57,1279.5L469.57,1283.25C469.57,1287,469.57,1294.5,469.57,1301.33C469.57,1308.17,469.57,1314.33,469.57,1317.42L469.57,1320.5" marker-end="url(#arrow)"/>
   </g>
-
-  <g id="server">
-    <rect x="390" y="174" width="323" height="402" rx="21" class="panel"/>
-    <rect x="410" y="193" width="36" height="36" rx="9" class="icon-tile"/>
-    <use href="#icon-server" x="417" y="200" width="22" height="22" class="icon"/>
-    <text x="456" y="221" class="heading">daz3d-mcp server</text>
-    <text x="410" y="266" class="body secondary">(Python, runs with uvx)</text>
-
-    <rect x="410" y="297" width="283" height="51" rx="10" class="card"/>
-    <use href="#icon-terminal" x="426" y="312" width="21" height="21" class="icon"/>
-    <text x="459" y="330" class="label">65 tools</text>
-
-    <rect x="410" y="362" width="283" height="128" rx="10" class="card"/>
-    <use href="#icon-book" x="426" y="375" width="21" height="21" class="icon"/>
-    <text x="459" y="394" class="label">Skills</text>
-    <text x="426" y="423" class="small secondary">(scenes, characters, faces, <tspan x="426" y="448">poses, dialogue, animation, </tspan><tspan x="426" y="473">rendering)</tspan></text>
-
-    <rect x="410" y="504" width="283" height="51" rx="10" class="card"/>
-    <use href="#icon-index" x="426" y="519" width="21" height="21" class="icon"/>
-    <text x="459" y="537" class="label">Content index</text>
-
-    <text x="391" y="615" class="small secondary">Install:</text>
-    <text x="456" y="615" class="small mono">uvx daz3d-mcp setup <tspan x="456" y="642">+ install --all</tspan></text>
-  </g>
-
-  <g id="studio">
-    <rect x="880" y="174" width="287" height="465" rx="21" fill="#15192a" stroke="#555575" stroke-width="1.4"/>
-    <rect x="900" y="193" width="36" height="36" rx="9" fill="#292642"/>
-    <use href="#icon-cube" x="907" y="200" width="22" height="22" class="module-icon"/>
-    <text x="947" y="221" class="heading">Daz Studio 6</text>
-
-    <path d="M1023.5 330v38" class="internal"/>
-    <path d="M1023.5 425v26" class="internal"/>
-    <path d="M1023.5 538v24" class="internal"/>
-
-    <rect x="900" y="247" width="247" height="83" rx="11" fill="#272440" stroke="#605985" stroke-width="1.2"/>
-    <use href="#icon-plug" x="915" y="261" width="22" height="22" class="module-icon"/>
-    <text x="947" y="280" class="label">Bridge plugin</text>
-    <text x="915" y="310" font-size="17.5" class="mono secondary">(dsp_dazmcp_bridge.dll)</text>
-
-    <rect x="900" y="370" width="247" height="55" rx="10" class="card"/>
-    <use href="#icon-terminal" x="916" y="387" width="21" height="21" class="module-icon"/>
-    <text x="947" y="405" class="label">DAZ Script</text>
-
-    <rect x="900" y="453" width="247" height="85" rx="10" class="card"/>
-    <use href="#icon-cube" x="916" y="464" width="21" height="21" class="module-icon"/>
-    <text x="947" y="482" class="label">Scene:</text>
-    <text x="916" y="507" class="small secondary">figures, clothes, props, <tspan x="916" y="530">lights, cameras</tspan></text>
-
-    <rect x="900" y="564" width="247" height="55" rx="10" class="card"/>
-    <use href="#icon-aperture" x="916" y="581" width="21" height="21" class="module-icon"/>
-    <text x="947" y="599" class="label">Iray renderer</text>
-  </g>
-
-  <g id="gpu">
-    <rect x="880" y="684" width="287" height="106" rx="21" class="panel"/>
-    <rect x="900" y="713" width="48" height="48" rx="12" class="icon-tile"/>
-    <use href="#icon-gpu" x="910" y="723" width="28" height="28" class="icon"/>
-    <text x="962" y="735" class="heading">NVIDIA GPU</text>
-    <text x="962" y="762" class="small secondary">Iray + denoiser</text>
-  </g>
-
-  <g id="outputs">
-    <rect x="1238" y="245" width="306" height="545" rx="21" class="panel"/>
-    <rect x="1260" y="268" width="36" height="36" rx="9" class="icon-tile"/>
-    <use href="#icon-image" x="1267" y="275" width="22" height="22" class="icon"/>
-    <text x="1307" y="296" class="heading">Outputs</text>
-
-    <g transform="translate(1260 315)" clip-path="url(#render-clip)">
-      <rect width="262" height="76" fill="#273853"/>
-      <circle cx="183" cy="27" r="13" fill="#ffcea3"/>
-      <path d="M0 56 38 37l20 10 45-34 53 39 45-23 61 25v22H0z" fill="#4b617f"/>
-      <path d="m81 30 22-17 24 18-21-4-12 6z" fill="#98a9c7"/>
-      <path d="m0 61 74-21 58 17 52-11 78 12v18H0z" fill="#344d65"/>
-      <path d="m0 67 48-13 48 9 47-6 56 8 63-5v16H0z" fill="#223a48"/>
-      <path d="M145 62h31m-19 6h25m22-12h21" stroke="#76a6a9" stroke-width="1.3" stroke-linecap="round" opacity=".75"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="16" text-anchor="middle">
+    <g id="CANVAS" fill="#132940">
+      <text x="446.55" y="29" font-weight="700" textLength="371.01" lengthAdjust="spacingAndGlyphs">How an AI agent communicates with Daz3D-MCP</text>
     </g>
-    <rect x="1260" y="315" width="262" height="76" rx="9" fill="none" stroke="#4a5a72"/>
-    <text x="1260" y="420" class="label">PNG render</text>
-    <path d="M1260 435h262" class="rule"/>
-
-    <g transform="translate(1260 452)" clip-path="url(#shot-clip)">
-      <rect width="82" height="62" fill="#303a57"/>
-      <path d="M0 48h82v14H0z" fill="#494866"/>
-      <rect x="46" y="7" width="28" height="29" rx="1" fill="#65809a"/>
-      <path d="M60 7v29M46 22h28" stroke="#374961" stroke-width="2"/>
-      <path d="M34 41h24m-21 0-2 17m20-17 2 17m7-13v-7m-2 0h4l-1-5h-2z" fill="none" stroke="#d7a884" stroke-width="2" stroke-linejoin="round"/>
-      <rect x="5" y="38" width="26" height="20" rx="5" fill="#111825"/>
-      <text x="18" y="53" text-anchor="middle" class="shot-number mono">01</text>
+    <g id="A" fill="#FFFFFF">
+      <rect x="312.5" y="42.5" width="294.5" height="44" rx="5" fill="#1948A5" stroke="#143D91"/>
+      <text x="354.07" y="69.5" font-weight="700" textLength="63.12" lengthAdjust="spacingAndGlyphs">AI agent</text>
+      <text x="491.31" y="69.5" textLength="211.37" lengthAdjust="spacingAndGlyphs">　·　Codex · Claude · Cursor</text>
     </g>
-    <g transform="translate(1350 452)" clip-path="url(#shot-clip)">
-      <rect width="82" height="62" fill="#35445f"/>
-      <path d="M0 60 58 43l24 5v14H0z" fill="#4f4b68"/>
-      <path d="M45 0h29v28l-29 5z" fill="#6e8da1"/>
-      <path d="M58 0v31M45 16l29-2" stroke="#3d5169" stroke-width="2"/>
-      <path d="m27 36 18-6 24 8-17 7z" fill="#ce9f82"/>
-      <path d="M28 37v17m24-9v14m16-20v14" stroke="#a47569" stroke-width="2"/>
-      <path d="M49 36V24m-6 0h12l-3-8h-6z" fill="#ffd1a6" stroke="#ffd1a6" stroke-width="1.5" stroke-linejoin="round"/>
-      <rect x="5" y="38" width="26" height="20" rx="5" fill="#111825"/>
-      <text x="18" y="53" text-anchor="middle" class="shot-number mono">02</text>
+    <g id="L_A_M_0" fill="#19354E">
+      <rect x="80.37" y="109" width="167.40" height="72" fill="#F1F5FB"/>
+      <text x="164.07" y="126" font-weight="700" textLength="107.58" lengthAdjust="spacingAndGlyphs">Agent request</text>
+      <text x="164.08" y="150" textLength="135.15" lengthAdjust="spacingAndGlyphs">tools/list · List tools</text>
+      <text x="164.08" y="174" textLength="149.4" lengthAdjust="spacingAndGlyphs">tools/call · Run a tool</text>
     </g>
-    <g transform="translate(1440 452)" clip-path="url(#shot-clip)">
-      <rect width="82" height="62" fill="#303a57"/>
-      <path d="M0 43 69 50l13-5v17H0z" fill="#484961"/>
-      <path d="M7 0h30v30L7 26z" fill="#6e8da1"/>
-      <path d="M22 0v28M7 13l30 2" stroke="#3d5169" stroke-width="2"/>
-      <path d="m31 38 20-7 25 8-20 7z" fill="#ce9f82"/>
-      <path d="M32 38v17m24-9v14m19-20v13" stroke="#a47569" stroke-width="2"/>
-      <path d="M55 38V24m-7 0h14l-3-10h-8z" fill="#ffd1a6" stroke="#ffd1a6" stroke-width="1.5" stroke-linejoin="round"/>
-      <rect x="5" y="38" width="26" height="20" rx="5" fill="#111825"/>
-      <text x="18" y="53" text-anchor="middle" class="shot-number mono">03</text>
+    <g id="L_M_A_0" fill="#19354E">
+      <rect x="621.32" y="109" width="199.42" height="72" fill="#F1F5FB"/>
+      <text x="721.02" y="126" font-weight="700" textLength="125.4" lengthAdjust="spacingAndGlyphs">Server response</text>
+      <text x="721.03" y="150" textLength="153.86" lengthAdjust="spacingAndGlyphs">Tools and parameters</text>
+      <text x="721.03" y="174" textLength="181.42" lengthAdjust="spacingAndGlyphs">Data, images or warnings</text>
     </g>
-    <g fill="none" stroke="#4a5a72">
-      <rect x="1260" y="452" width="82" height="62" rx="8"/>
-      <rect x="1350" y="452" width="82" height="62" rx="8"/>
-      <rect x="1440" y="452" width="82" height="62" rx="8"/>
+    <g id="M" fill="#FFFFFF">
+      <rect x="255.31" y="203.5" width="408.89" height="44" rx="5" fill="#07675E" stroke="#055A50"/>
+      <text x="310.21" y="230.5" font-weight="700" textLength="89.8" lengthAdjust="spacingAndGlyphs">Daz3D-MCP</text>
+      <text x="504.65" y="230.5" textLength="299.09" lengthAdjust="spacingAndGlyphs">　·　Python server · uvx · MCP over stdio</text>
     </g>
-    <text x="1260" y="543" class="label">Dialogue shots</text>
-    <text x="1522" y="543" text-anchor="end" font-size="19" class="mono secondary">shots.json</text>
-    <path d="M1260 558h262" class="rule"/>
-
-    <g transform="translate(1260 575)">
-      <rect width="262" height="64" rx="9" fill="#25253a" stroke="#4a5a72"/>
-      <rect x="8" y="5" width="246" height="4" fill="url(#film-perforations)"/>
-      <rect x="8" y="56" width="246" height="4" fill="url(#film-perforations)"/>
-      <path d="M7 12h80v40H7zm84 0h80v40H91zm84 0h80v40h-80z" fill="#36364f"/>
-      <path d="M16 46h62m22 0h62m22 0h62" stroke="#6c6685" stroke-width="1"/>
-      <path d="M25 39q20-29 43 0m41 0q20-29 43 0m41 0q20-29 43 0" fill="none" stroke="#a2a0bf" stroke-width="1.15" stroke-dasharray="2 3" opacity=".8"/>
-      <circle cx="27" cy="36" r="6" fill="#f3baaa"/>
-      <circle cx="130" cy="25" r="6" fill="#f3baaa"/>
-      <circle cx="233" cy="36" r="6" fill="#f3baaa"/>
+    <g id="DS" fill="#39276B">
+      <text x="455.23" y="301.5" font-weight="700" textLength="96.01" lengthAdjust="spacingAndGlyphs">Daz Studio 6</text>
     </g>
-    <text x="1260" y="668" class="label">MP4/GIF animation</text>
-    <path d="M1260 685h262" class="rule"/>
-    <text x="1260" y="722" class="small secondary">Ready for games and <tspan x="1260" y="749">visual novels (e.g. Ren'Py)</tspan></text>
-  </g>
-
-  <g id="connections">
-    <path d="M275 282H388M714 282H898M1023.5 620v62M1168 737h68" class="glow"/>
-    <path d="M275 282H388" class="flow"/>
-    <text x="332" y="263" text-anchor="middle" class="protocol">MCP (stdio)</text>
-    <path d="M714 282H898" class="flow"/>
-    <text x="797" y="239" text-anchor="middle" class="protocol">TCP <tspan x="797" y="263" class="mono" font-weight="400" letter-spacing="-.15">127.0.0.1:18640</tspan></text>
-    <path d="M714 398H898" class="fallback"/>
-    <text x="797" y="354" text-anchor="middle" class="fallback-label">fallback: <tspan x="797" y="378">no-plugin mode</tspan></text>
-    <path d="M1023.5 620v62" class="flow"/>
-    <path d="M1168 737h68" class="flow"/>
-  </g>
-
-  <g id="footer">
-    <path d="M56 830H1544" class="rule"/>
-    <use href="#icon-monitor" x="56" y="848" width="23" height="23" style="color: #aabad1"/>
-    <text x="91" y="867" class="small secondary">Windows 10/11 · NVIDIA GPU · Daz Studio 6</text>
+    <g id="G" fill="#153962">
+      <rect x="42.35" y="315" width="164.98" height="68" rx="5" fill="#E7F1FF" stroke="#8CB3E9"/>
+      <text x="124.83" y="342" font-weight="700" textLength="41.81" lengthAdjust="spacingAndGlyphs">Skills</text>
+      <text x="124.84" y="366" textLength="144.98" lengthAdjust="spacingAndGlyphs">Guides for the agent</text>
+    </g>
+    <g id="P" fill="#39276B">
+      <rect x="263.78" y="315" width="194.01" height="68" rx="5" fill="#EEEAFE" stroke="#AA98E6"/>
+      <text x="360.78" y="342" font-weight="700" textLength="147.56" lengthAdjust="spacingAndGlyphs">Bridge plugin · C++</text>
+      <text x="360.79" y="366" textLength="174.01" lengthAdjust="spacingAndGlyphs">Local HTTP with a token</text>
+    </g>
+    <g id="Q" fill="#153962">
+      <rect x="479.79" y="315" width="157.84" height="68" rx="5" fill="#E7F1FF" stroke="#8CB3E9"/>
+      <text x="558.71" y="342" font-weight="700" textLength="73.76" lengthAdjust="spacingAndGlyphs">No plugin</text>
+      <text x="558.72" y="366" textLength="137.84" lengthAdjust="spacingAndGlyphs">Experimental mode</text>
+    </g>
+    <g id="I" fill="#153962">
+      <rect x="703.13" y="315" width="130.28" height="68" rx="5" fill="#E7F1FF" stroke="#8CB3E9"/>
+      <text x="768.26" y="342" font-weight="700" textLength="106.67" lengthAdjust="spacingAndGlyphs">Content index</text>
+      <text x="768.27" y="366" textLength="110.28" lengthAdjust="spacingAndGlyphs">Installed assets</text>
+    </g>
+    <g id="S" fill="#39276B">
+      <rect x="339.66" y="428" width="251.83" height="44" rx="5" fill="#EEEAFE" stroke="#AA98E6"/>
+      <text x="386.55" y="455" font-weight="700" textLength="73.8" lengthAdjust="spacingAndGlyphs">DazScript</text>
+      <text x="502.47" y="455" textLength="158.03" lengthAdjust="spacingAndGlyphs">　·　3D scene control</text>
+    </g>
+    <g id="ME" fill="#132940">
+      <text x="378.55" y="564.49" font-weight="700" textLength="257.29" lengthAdjust="spacingAndGlyphs">01　The agent inspects the scene</text>
+      <text x="594.22" y="564.49" textLength="174.05" lengthAdjust="spacingAndGlyphs">　·　Simulated example</text>
+    </g>
+    <g id="N" fill="#153962">
+      <rect x="208.79" y="590.49" width="161.4" height="92" rx="5" fill="#E7F1FF" stroke="#8CB3E9"/>
+      <text x="289.49" y="617.49" font-weight="700" textLength="83.59" lengthAdjust="spacingAndGlyphs">scene_info</text>
+      <text x="289.48" y="641.49" textLength="97.83" lengthAdjust="spacingAndGlyphs">Chair position</text>
+      <text x="289.49" y="665.49" textLength="141.4" lengthAdjust="spacingAndGlyphs">XYZ [100, 0, 50] cm</text>
+    </g>
+    <g id="H" fill="#153962">
+      <rect x="392.19" y="590.49" width="186.78" height="92" rx="5" fill="#E7F1FF" stroke="#8CB3E9"/>
+      <text x="485.58" y="617.49" font-weight="700" textLength="110.26" lengthAdjust="spacingAndGlyphs">prop_surfaces</text>
+      <text x="485.58" y="641.49" textLength="114.3" lengthAdjust="spacingAndGlyphs">46 × 46 cm seat</text>
+      <text x="485.58" y="665.49" textLength="166.78" lengthAdjust="spacingAndGlyphs">Height 45 cm · Yaw 90°</text>
+    </g>
+    <g id="B" fill="#153962">
+      <rect x="600.97" y="590.49" width="121.37" height="92" rx="5" fill="#E7F1FF" stroke="#8CB3E9"/>
+      <text x="661.65" y="617.49" font-weight="700" textLength="82.67" lengthAdjust="spacingAndGlyphs">figure_info</text>
+      <text x="661.65" y="641.49" textLength="93.39" lengthAdjust="spacingAndGlyphs">Figure bones</text>
+      <text x="661.66" y="665.49" textLength="101.37" lengthAdjust="spacingAndGlyphs">and joint limits</text>
+    </g>
+    <g id="L_ME_FIT_0" fill="#19354E">
+      <rect x="380.38" y="739.99" width="170.37" height="48" fill="#F1F5FB"/>
+      <text x="465.56" y="756.99" font-weight="700" textLength="83.58" lengthAdjust="spacingAndGlyphs">Initial pose</text>
+      <text x="465.57" y="780.99" textLength="170.37" lengthAdjust="spacingAndGlyphs">pose_bones + place_on</text>
+    </g>
+    <g id="FIT" fill="#132940">
+      <text x="342.56" y="835.49" font-weight="700" textLength="292.01" lengthAdjust="spacingAndGlyphs">02　The server returns measurements</text>
+      <text x="611.57" y="835.49" textLength="246.01" lengthAdjust="spacingAndGlyphs">　·　fit_check · JSON · XYZ in cm</text>
+    </g>
+    <g id="C" fill="#084F43">
+      <rect x="190.91" y="861.49" width="155.17" height="116" rx="5" fill="#D7F6EC" stroke="#60BEA8"/>
+      <text x="268.5" y="888.49" font-weight="700" textLength="135.17" lengthAdjust="spacingAndGlyphs">Pelvis on the seat</text>
+      <text x="268.5" y="912.49" textLength="108.48" lengthAdjust="spacingAndGlyphs">Sinks in 0.5 cm</text>
+      <text x="268.5" y="936.49" textLength="98.73" lengthAdjust="spacingAndGlyphs">Deepest point</text>
+      <text x="268.49" y="960.49" textLength="93.41" lengthAdjust="spacingAndGlyphs">[79, 44.5, 50]</text>
+    </g>
+    <g id="T" fill="#084F43">
+      <rect x="368.08" y="861.49" width="176.26" height="116" rx="5" fill="#D7F6EC" stroke="#60BEA8"/>
+      <text x="456.21" y="888.49" font-weight="700" textLength="141.34" lengthAdjust="spacingAndGlyphs">Thighs on the seat</text>
+      <text x="456.22" y="912.49" textLength="87.14" lengthAdjust="spacingAndGlyphs">Sink in 1 cm</text>
+      <text x="456.21" y="936.49" textLength="146.78" lengthAdjust="spacingAndGlyphs">Left [102.8, 44, 40.8]</text>
+      <text x="456.22" y="960.49" textLength="156.26" lengthAdjust="spacingAndGlyphs">Right [113.5, 44, 59.5]</text>
+    </g>
+    <g id="W" fill="#812F08">
+      <rect x="566.35" y="861.49" width="173.87" height="116" rx="5" fill="#FFEDD5" stroke="#E16A13" stroke-width="2"/>
+      <text x="653.28" y="888.49" font-weight="700" textLength="151.12" lengthAdjust="spacingAndGlyphs">Feet below the floor</text>
+      <text x="653.28" y="912.49" textLength="135.94" lengthAdjust="spacingAndGlyphs">2.4 cm below Y = 0</text>
+      <text x="653.28" y="936.49" textLength="143.22" lengthAdjust="spacingAndGlyphs">Left [152.3, -2.4, 40]</text>
+      <text x="653.28" y="960.49" textLength="153.87" lengthAdjust="spacingAndGlyphs">Right [152.3, -2.4, 60]</text>
+    </g>
+    <g id="L_FIT_CHECK_0" fill="#19354E">
+      <rect x="371.77" y="1034.99" width="187.59" height="48" fill="#F1F5FB"/>
+      <text x="465.57" y="1051.99" font-weight="700" textLength="187.59" lengthAdjust="spacingAndGlyphs">The agent edits the pose</text>
+      <text x="465.56" y="1075.99" textLength="162.76" lengthAdjust="spacingAndGlyphs">without raising the hips</text>
+    </g>
+    <g id="CHECK" fill="#132940">
+      <text x="465.57" y="1130.49" font-weight="700" textLength="403.11" lengthAdjust="spacingAndGlyphs">03　The agent adjusts the legs and checks the result</text>
+    </g>
+    <g id="X" fill="#153962">
+      <rect x="118.99" y="1156.49" width="220.47" height="92" rx="5" fill="#E7F1FF" stroke="#8CB3E9"/>
+      <text x="229.21" y="1183.49" font-weight="700" textLength="180.95" lengthAdjust="spacingAndGlyphs">pose_bones + place_on</text>
+      <text x="229.22" y="1207.49" textLength="200.47" lengthAdjust="spacingAndGlyphs">Thighs from −90° to −93.25°</text>
+      <text x="229.22" y="1231.49" textLength="179.12" lengthAdjust="spacingAndGlyphs">Knees from 90° to 93.25°</text>
+    </g>
+    <g id="Y" fill="#084F43">
+      <rect x="361.45" y="1156.49" width="216.58" height="92" rx="5" fill="#D7F6EC" stroke="#60BEA8"/>
+      <text x="469.73" y="1183.49" font-weight="700" textLength="69.37" lengthAdjust="spacingAndGlyphs">fit_check</text>
+      <text x="469.73" y="1207.49" textLength="149.28" lengthAdjust="spacingAndGlyphs">Both feet at Y = 0 cm</text>
+      <text x="469.74" y="1231.49" textLength="196.58" lengthAdjust="spacingAndGlyphs">Pelvis and thighs supported</text>
+    </g>
+    <g id="Z" fill="#39276B">
+      <rect x="600.03" y="1156.49" width="212.12" height="92" rx="5" fill="#EEEAFE" stroke="#AA98E6"/>
+      <text x="706.08" y="1183.49" font-weight="700" textLength="132.48" lengthAdjust="spacingAndGlyphs">viewport_capture</text>
+      <text x="706.09" y="1207.49" textLength="192.12" lengthAdjust="spacingAndGlyphs">The agent checks the pose</text>
+      <text x="706.08" y="1231.49" textLength="147.64" lengthAdjust="spacingAndGlyphs">in a viewport capture</text>
+    </g>
+    <g id="OUT" fill="#132940">
+      <text x="362.99" y="1353.49" font-weight="700" textLength="177.23" lengthAdjust="spacingAndGlyphs">04　Optional rendering</text>
+      <text x="554.18" y="1353.49" textLength="205.15" lengthAdjust="spacingAndGlyphs">　·　Iray on an NVIDIA GPU</text>
+    </g>
+    <g id="F" fill="#FFFFFF">
+      <rect x="211.52" y="1379.49" width="117.83" height="68" rx="5" fill="#07675E" stroke="#055A50"/>
+      <text x="270.43" y="1406.49" font-weight="700" textLength="97.83" lengthAdjust="spacingAndGlyphs">Scene image</text>
+      <text x="270.43" y="1430.49" textLength="34.67" lengthAdjust="spacingAndGlyphs">PNG</text>
+    </g>
+    <g id="D" fill="#FFFFFF">
+      <rect x="351.34" y="1379.49" width="144.95" height="68" rx="5" fill="#07675E" stroke="#055A50"/>
+      <text x="423.81" y="1406.49" font-weight="700" textLength="114.69" lengthAdjust="spacingAndGlyphs">Dialogue shots</text>
+      <text x="423.82" y="1430.49" textLength="124.95" lengthAdjust="spacingAndGlyphs">PNG + shots.json</text>
+    </g>
+    <g id="V" fill="#FFFFFF">
+      <rect x="518.29" y="1379.49" width="201.33" height="68" rx="5" fill="#07675E" stroke="#055A50"/>
+      <text x="618.96" y="1406.49" font-weight="700" textLength="181.33" lengthAdjust="spacingAndGlyphs">Animation with FFmpeg</text>
+      <text x="618.95" y="1430.49" textLength="82.69" lengthAdjust="spacingAndGlyphs">MP4 or GIF</text>
+    </g>
   </g>
 </svg>
