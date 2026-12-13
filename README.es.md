@@ -19,6 +19,22 @@ ejecutar DazScript.
 > tarjeta NVIDIA, pero puede tener detalles por pulir. Reporta los problemas en
 > [Issues](https://github.com/MictlanLabs/Daz3D-MCP/issues).
 
+## Instalación con tu agente de IA
+
+En la PC con Windows 10 u 11 de 64 bits (x64) donde tienes Daz Studio 6,
+pega este mensaje en un agente que pueda ejecutar comandos de PowerShell.
+
+```text
+Configura Daz3D-MCP para este agente e instala uv si hace falta. Sigue la guía que obtengas al ejecutar curl.exe -fsSL https://raw.githubusercontent.com/MictlanLabs/Daz3D-MCP/main/prompts/agent-setup.md
+```
+
+El agente instala el plugin puente, registra el servidor MCP en este cliente,
+agrega las skills si son compatibles y comprueba la conexión. Guarda tu trabajo
+antes de cerrar Daz Studio. Windows puede pedirte permiso para instalar el plugin.
+
+Puedes [leer la guía del agente](https://github.com/MictlanLabs/Daz3D-MCP/blob/main/prompts/agent-setup.md)
+o [hacer la instalación manual](#instalación).
+
 ## Ejemplos
 
 Todas estas imágenes las renderizó en Daz Studio un agente de IA con estas herramientas.
@@ -184,7 +200,10 @@ configuración, el token y el índice de contenido.
 
 ## Cómo funciona
 
-![Arquitectura: los agentes de IA hablan MCP por stdio con el servidor daz3d-mcp en Python, que envía DazScript al plugin puente dentro de Daz Studio; Iray renderiza en la GPU NVIDIA](https://raw.githubusercontent.com/MictlanLabs/Daz3D-MCP/main/docs/images/architecture-diagram-es.svg)
+<picture>
+  <source srcset="docs/images/architecture-diagram-es.svg" type="image/svg+xml">
+  <img src="https://raw.githubusercontent.com/MictlanLabs/Daz3D-MCP/main/docs/images/architecture-diagram-es.svg" alt="Un agente de IA consulta Daz Studio a través de Daz3D-MCP. En una escena simulada, el servidor indica que ambos pies están 2,4 cm por debajo del suelo. El agente ajusta la pose y comprueba que ambos pies toquen el suelo.">
+</picture>
 
 - **Plugin puente** (`bridge/`, C++): un servidor mínimo dentro de Daz Studio.
   Solo escucha en `127.0.0.1`, exige un token y ejecuta DazScript en el hilo
