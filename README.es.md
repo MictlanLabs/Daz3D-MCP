@@ -248,6 +248,7 @@ configuración, el token y el índice de contenido.
 | `wearable_from_mesh` | Convierte una prenda importada en ropa que sigue a una figura (Transfer Utility) |
 | `wearable_refit` | Revisa y repara ropa y zapatos hechos para otra generación de Genesis tras el Auto-Fit, una prenda o todo lo que viste una figura: reconstruye las prendas que quedaron con los huesos o la forma de la otra generación (Transfer Utility con el clon) y, en zapatos, pone los pies en la pose que pide el archivo del zapato, conserva su forma, restaura sus pesos y apoya la figura sobre las suelas |
 | `wearable_adjust` | Suavizado y colisión de la ropa (corrige la piel que atraviesa la tela) |
+| `dforce_info` / `dforce_setup` / `dforce_simulate` / `dforce_clear` | Simulación de tela dForce: deja caer la ropa sobre una figura acostada, sentada o de rodillas y sobre la cama que tiene debajo, empezando desde la pose memorizada o la pose cero para que nunca empiece dentro del cuerpo; da a la ropa sin dForce un modificador y valores de tela; simula prendas sueltas contra su figura y los colisionadores elegidos, o animaciones completas; congela y borra resultados |
 | `anim_timeline` | Fotogramas por segundo, rango, frame actual y qué está animado |
 | `anim_keys_set` / `anim_keys_get` / `anim_keys_delete` | Keyframes en huesos, cadera, nodos, morphs y cualquier propiedad numérica |
 | `anim_key_pose` | Pone keys de la pose actual (de `pose_bones` o un preset de pose) en unos frames |
@@ -271,7 +272,7 @@ configuración, el token y el índice de contenido.
 | `run_script` | Ejecuta DazScript para todo lo demás (se puede desactivar) |
 | `daz_guide` | Devuelve las skills como texto para agentes sin soporte de skills |
 
-Skills: `daz-basics`, `scene-building`, `characters`, `faces`, `furniture-poses`, `dialogue-scenes`, `rendering`, `render-culling`, `cross-generation-clothing`, `third-party-assets`, `animation`.
+Skills: `daz-basics`, `scene-building`, `characters`, `faces`, `furniture-poses`, `dialogue-scenes`, `rendering`, `render-culling`, `cross-generation-clothing`, `dforce-clothing`, `third-party-assets`, `animation`.
 
 Pruébalo: *"Abre ~/Documents/escena.duf en Daz, describe la escena y muéstrame una captura."*
 O: *"Monta una escena con dos personajes Genesis 9, vestidos y posados,
@@ -280,6 +281,7 @@ O: *"Instala ~/Downloads/chaqueta.zip, viste a Ana con ella, luego importa
 ~/Downloads/capa.fbx y conviértela en ropa que la siga."*
 O: *"Haz que Ana camine cuatro pasos hacia la cámara y luego pon en Leo
 ~/Downloads/Dancing.fbx de Mixamo desde el frame 60."*
+O: *"Acuesta a Ana en la cama y deja que su vestido caiga sobre ella con dForce."*
 
 Nodos: una etiqueta sirve mientras sea única. Si dos nodos la comparten (dos
 figuras con la misma camisa), la llamada falla con `ambiguous` y lista cada nodo

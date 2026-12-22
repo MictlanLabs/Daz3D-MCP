@@ -246,6 +246,7 @@ settings, token and content index.
 | `wearable_from_mesh` | Turns an imported garment into clothing that follows a figure (Transfer Utility) |
 | `wearable_refit` | Checks and repairs clothing and shoes made for another Genesis generation after Auto-Fit, one item or everything a figure wears: rebuilds pieces left in the old generation's bones or shape (Transfer Utility with the clone), and for shoes poses the feet as the shoe's file asks, keeps the shoe's shape, restores its weights, stands the figure on its soles |
 | `wearable_adjust` | Mesh smoothing and collision of clothing (fixes skin poking through) |
+| `dforce_info` / `dforce_setup` / `dforce_simulate` / `dforce_clear` | dForce cloth simulation: lets clothing fall onto a lying, sitting or kneeling figure and the bed under it, starting from the memorized or zero pose so it never starts inside the body; gives clothing without dForce a modifier and fabric values; simulates single items against their figure and chosen colliders, or whole animations; freezes and clears results |
 | `anim_timeline` | Frame rate, frame range, current frame, and what is animated |
 | `anim_keys_set` / `anim_keys_get` / `anim_keys_delete` | Keyframes on bones, the hip, nodes, morphs and any number property |
 | `anim_key_pose` | Keys the current pose (from `pose_bones` or a pose preset) at some frames |
@@ -269,7 +270,7 @@ settings, token and content index.
 | `run_script` | Runs DazScript for anything else (can be disabled) |
 | `daz_guide` | Returns the skills as text for agents without skills support |
 
-Skills: `daz-basics`, `scene-building`, `characters`, `faces`, `furniture-poses`, `dialogue-scenes`, `rendering`, `render-culling`, `cross-generation-clothing`, `third-party-assets`, `animation`.
+Skills: `daz-basics`, `scene-building`, `characters`, `faces`, `furniture-poses`, `dialogue-scenes`, `rendering`, `render-culling`, `cross-generation-clothing`, `dforce-clothing`, `third-party-assets`, `animation`.
 
 Try it: *"Open ~/Documents/scene.duf in Daz, describe the scene and show me a capture."*
 Or: *"Build a scene with two Genesis 9 characters, dressed and posed, talking
@@ -278,6 +279,7 @@ Or: *"Install ~/Downloads/jacket.zip, dress Ana with it, then import
 ~/Downloads/cape.fbx and make it clothing that follows her."*
 Or: *"Make Ana walk four steps toward the camera, then put
 ~/Downloads/Dancing.fbx from Mixamo on Leo starting at frame 60."*
+Or: *"Lay Ana on the bed and let her dress fall onto her with dForce."*
 
 Nodes: a label works while it is unique. When two nodes share one (two figures
 wearing the same shirt), the call fails with `ambiguous` and lists each node with

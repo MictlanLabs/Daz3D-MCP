@@ -54,6 +54,8 @@ viewport_capture()
   piece), then run `wearable_refit(item=figure, fix=true)`, which rebuilds
   pieces left unconverted and repairs shoes.
 - A complete outfit is usually a top, a bottom (or a dress), shoes, and hair.
+- A skirt or dress that goes through the legs or floats after posing (lying,
+  sitting, kneeling) needs dForce: read `dforce-clothing`.
   Many outfits come as several files in one folder: search the folder.
 - Removing an item: `node_delete(nodes=["Item label"])`.
 

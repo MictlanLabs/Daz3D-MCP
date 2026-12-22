@@ -266,7 +266,7 @@ Prop.prototype.getValue = function (t) {
 };
 Prop.prototype.setValue = function (v) {
 	// Render settings are not animatable: they never get keys.
-	if (!this.d.render && (arguments.length > 1 || (this.d.keys && this.d.keys.length) || (now() !== 0 && (this.d.type || "float") === "float"))) {
+	if (!this.d.render && !this.d.fixed && (arguments.length > 1 || (this.d.keys && this.d.keys.length) || (now() !== 0 && (this.d.type || "float") === "float"))) {
 		var d = this.d;
 		var host = {};
 		keyMethods(host, function (create) { if (create && !d.keys) { d.keys = []; } return d.keys || null; },
@@ -411,7 +411,16 @@ function TransformProp(d, key, index, fallback) {
 		if (d.limitsOff && d.limitsOff[index]) { return v; }
 		return Math.max(d.limits[index][0], Math.min(d.limits[index][1], v));
 	} : null);
-	this.getDefaultValue = function () { return fallback[index]; };
+	this.getDefaultValue = function () {
+		var m = d.memorized && d.memorized[key];
+		return m ? m[index] : fallback[index];
+	};
+	this.setDefaultValue = function (v) {
+		d.memorized = d.memorized || {};
+		d.memorized[key] = d.memorized[key] || fallback.slice();
+		d.memorized[key][index] = v;
+		changed();
+	};
 	this.getLabel = function () { return ({ position: "Translate", rotation: "Rotate" })[key] + " " + "XYZ"[index]; };
 	// Joint limits: Daz clamps rotation dials to [min, max] unless limits are off.
 	var lim = key === "rotation" && d.limits && d.limits[index];
@@ -496,6 +505,8 @@ Node.prototype.removeNodeChild = function (child, inPlace) {
 Node.prototype.isVisible = function () { return this.d.visible !== false; };
 Node.prototype.setVisible = function (v) { this.d.visible = !!v; changed(); };
 Node.prototype.isVisibleInRender = function () { return this.d.render_visible !== false; };
+Node.prototype.isVisibleInSimulation = function () { return this.d.sim_visible !== false; };
+Node.prototype.setVisibleInSimulation = function (v) { this.d.sim_visible = !!v; changed(); };
 Node.prototype.setVisibleInRender = function (v) { this.d.render_visible = !!v; changed(); };
 Node.prototype.castsShadow = function () { return this.d.cast_shadows !== false; };
 Node.prototype.isSelected = function () { return !!this.d.selected; };
@@ -616,8 +627,9 @@ Node.prototype.getObject = function () {
 	var morphs = d.morphs || [];
 	var mats = d.materials || [];
 	return {
-		getNumModifiers: function () { return morphs.length; },
+		getNumModifiers: function () { return morphs.length + (d.dforce ? 1 : 0); },
 		getModifier: function (i) {
+			if (i === morphs.length && d.dforce) { return dforceModifier(d); }
 			var m = morphs[i];
 			return {
 				getName: function () { return m.name; },
@@ -633,7 +645,10 @@ Node.prototype.getObject = function () {
 		getCurrentShape: function () {
 			return {
 				getNumMaterials: function () { return mats.length; },
-				getMaterial: function (i) { return material(mats[i]); }
+				getMaterial: function (i) { return material(mats[i]); },
+				findSimulationSettingsProvider: function (name) {
+					return d.dforce && d.dforce.surfaces[name] ? dforceProvider(d.dforce.surfaces[name]) : null;
+				}
 			};
 		}
 	};
@@ -858,6 +873,7 @@ global.Scene = {
 	setFrame: function (f) { Scene.setTime(f * Scene.getTimeStep()); },
 	getPrimarySelection: primary,
 	setPrimarySelection: function (n) { n.select(true); },
+	getSelectedNodeList: function () { return state.nodes.filter(function (n) { return n.selected; }).map(wrap); },
 	selectAllNodes: function (on) { state.nodes.forEach(function (n) { n.selected = !!on; }); state.primary = null; saveState(); },
 	findNodeByLabel: function (l) { return findBy("label", l); },
 	findNode: function (n) { return findBy("name", n); },
@@ -1188,6 +1204,209 @@ var renderMgr = {
 	}
 };
 
+var DFORCE_TYPES = ["Static Surface", "Dynamic Surface", "Dynamic Surface Add-On"];
+
+function dforceSurfaceDefaults() {
+	var f = function (v, min, max) { return { type: "float", value: v, min: min, max: max, fixed: true }; };
+	return {
+		"Visible in Simulation": { type: "bool", value: true, fixed: true },
+		"Friction": f(0.4, 0, 1),
+		"Dynamics Strength": f(1, 0, 1),
+		"Stretch Stiffness": f(0.8, 0, 1),
+		"Shear Stiffness (Quads)": f(0.2, 0, 1),
+		"Bend Stiffness": f(0.5, 0, 10),
+		"Buckling Stiffness": f(0.05, 0, 1),
+		"Buckling Ratio": f(0.7, 0, 1),
+		"Density (GSM)": f(180, 1, 5000),
+		"Contraction-Expansion Ratio": f(1, 0.1, 10),
+		"Damping": f(0.1, 0, 1),
+		"Collision Layer": { type: "int", value: 0, min: 0, max: 100, fixed: true },
+		"Self Collide": { type: "bool", value: true, fixed: true },
+		"Collision Offset": f(0.2, 0, 10)
+	};
+}
+
+function dforceModifier(d) {
+	var host = propertyHost(d.dforce.props);
+	host.getName = function () { return "dForce Simulation"; };
+	host.getLabel = function () { return "dForce Simulation"; };
+	host.className = function () { return "DzDForceModifier"; };
+	host.inherits = function (c) { return c === "DzDForceModifier" || c === "DzModifier"; };
+	return host;
+}
+
+function dforceProvider(props) {
+	var out = { className: function () { return "DzDForceSettingsProvider"; } };
+	Object.keys(props).forEach(function (label) {
+		var method = label.replace(/\s*\(.*\)$/, "").replace(/[^A-Za-z0-9]/g, "");
+		out["get" + method + "Control"] = function () { return new Prop(props[label], label); };
+	});
+	return out;
+}
+
+function hasGeometry(d) { return !!(d.geometry || d.mesh_boxes || d.materials); }
+
+function addDForce(type) {
+	return function () {
+		state.nodes.forEach(function (d) {
+			if (!d.selected || !hasGeometry(d)) { return; }
+			if (d.dforce) { d.dforce.props["Simulation Object Type"].value = type; return; }
+			var surfaces = {};
+			(d.materials || []).forEach(function (m) { surfaces[m.name] = dforceSurfaceDefaults(); });
+			d.dforce = {
+				props: {
+					"Simulation Object Type": { type: "enum", value: type, items: DFORCE_TYPES, fixed: true },
+					"Simulation Base Shape": { type: "enum", value: 0, fixed: true, items: ["Use Simulation Start Frame",
+						"Use Scene Frame 0", "Use Shape from Simulation Start Frame", "Use Shape from Scene Frame 0"] },
+					"Freeze Simulation": { type: "bool", value: false, fixed: true }
+				},
+				surfaces: surfaces,
+				simulated: null
+			};
+			changed();
+		});
+	};
+}
+
+function dforceSettingsProps() {
+	if (!state.dforceSettings) {
+		var f = function (v, min, max) { return { type: "float", value: v, min: min, max: max, fixed: true }; };
+		var i = function (v, min, max) { return { type: "int", value: v, min: min, max: max, fixed: true }; };
+		state.dforceSettings = {
+			"Gravity": f(1, -2, 2),
+			"Air Resistance": f(0.15, 0, 1),
+			"Velocity Limit": { type: "float", value: 32.2, min: 0, max: 1000, hidden: true, fixed: true },
+			"Initialization Time": f(0, 0, 10),
+			"Start Bones From Memorized Pose": { type: "bool", value: true, fixed: true },
+			"Pose Transition Time": f(1, 0, 10),
+			"Frame(s) to Simulate": { type: "enum", value: 0, fixed: true,
+				items: ["Current Frame", "Animated (Use Timeline Play Range)", "Animated (Custom)"] },
+			"Stabilization Time": f(1, 0, 10),
+			"Start Frame": i(0, 0, 100000),
+			"End Frame": i(30, 0, 100000),
+			"Frames Per Second (FPS) Multiplier": i(2, 1, 10),
+			"Subframes": i(8, 1, 64),
+			"Iterations (Per Subframe)": i(32, 1, 128),
+			"Collision Mesh Resolution": { type: "enum", value: 0, items: ["Base", "Viewport"], fixed: true },
+			"Collision Mode": { type: "enum", value: 1, fixed: true, items: ["Best - Continuous : CCD",
+				"Better - Continuous : CCD Vertex-Face", "Good - Discrete : Swept Vertex"] },
+			"Collision Iterations (Per Subframe)": i(4, 1, 32)
+		};
+	}
+	return state.dforceSettings;
+}
+
+function signal() {
+	var fns = [];
+	return {
+		connect: function (f) { fns.push(f); },
+		disconnect: function (f) { var k = fns.indexOf(f); if (k >= 0) { fns.splice(k, 1); } },
+		emit: function () { var a = arguments; fns.slice().forEach(function (f) { f.apply(null, a); }); }
+	};
+}
+
+function memorizedTurned(fig) {
+	return wrap(fig).boneNodes().filter(function (b) {
+		var m = b.d.memorized && b.d.memorized.rotation;
+		return m && m.some(function (v) { return Math.abs(v) > 0.5; });
+	}).length;
+}
+
+function settingValues() {
+	var out = {};
+	var props = dforceSettingsProps();
+	Object.keys(props).forEach(function (k) {
+		out[k] = props[k].type === "enum" ? props[k].items[props[k].value] : props[k].value;
+	});
+	return out;
+}
+
+function runSimulation(nodes, mode) {
+	if (state.dforceError) {
+		simulationMgr.simulationError.emit(state.dforceError);
+		simulationMgr.simulationFinished.emit(false);
+		return 0;
+	}
+	var ids = nodes ? nodes.map(function (n) { return n.d.id; }) : null;
+	var values = settingValues();
+	var simulated = [];
+	state.nodes.forEach(function (d) {
+		if (!d.dforce || d.dforce.props["Simulation Object Type"].value === 0) { return; }
+		if (d.dforce.props["Freeze Simulation"].value || d.sim_visible === false) { return; }
+		if (ids && ids.indexOf(d.id) < 0) { return; }
+		var fig = d.fitted_to ? byId(d.fitted_to) : null;
+		d.dforce.simulated = { frame: Scene.getFrame(), frames: values["Frame(s) to Simulate"],
+			from_memorized: !!values["Start Bones From Memorized Pose"], memorized_turned: fig ? memorizedTurned(fig) : 0 };
+		simulated.push(d.label);
+	});
+	state.dforceRuns = (state.dforceRuns || []).concat([{ mode: mode, simulated: simulated, settings: values,
+		nodes: nodes ? nodes.map(function (n) { return n.d.label; }) : null }]);
+	changed();
+	simulationMgr.simulationFinished.emit(!state.dforceCancel);
+	return 0;
+}
+
+var dforceElement = {
+	name: "dForce Simulation Options",
+	getName: function () { return "dForce Simulation Options"; },
+	findPropertyByLabel: function (l) { return propertyHost(dforceSettingsProps()).findPropertyByLabel(l); },
+	findProperty: function (n) { return propertyHost(dforceSettingsProps()).findProperty(n); },
+	getNumProperties: function () { return propertyHost(dforceSettingsProps()).getNumProperties(); },
+	getProperty: function (k) { return propertyHost(dforceSettingsProps()).getProperty(k); },
+	getNumElementChildren: function () { return 0; }
+};
+
+var dforceEngine = {
+	className: function () { return "DzDForceEngine"; },
+	simulationError: signal(),
+	customSimulate: function (nodes) { return runSimulation(nodes, "custom"); },
+	simulate: function () { return runSimulation(null, "scene"); },
+	getSimulationElements: function () { return [dforceElement]; }
+};
+
+var simulationMgr = {
+	simulationFinished: signal(),
+	simulationError: signal(),
+	getNumSimulationEngines: function () { return 1; },
+	getSimulationEngine: function (k) { return k === 0 ? dforceEngine : null; },
+	findSimulationEngine: function (cls) { return cls === "DzDForceEngine" ? dforceEngine : null; },
+	getActiveSimulationEngine: function () { return dforceEngine; },
+	setActiveSimulationEngine: function () { return true; },
+	getSimulationElementObjects: function () { return [dforceElement]; },
+	isSimulating: function () { return false; },
+	simulate: function () { return runSimulation(null, "scene"); },
+	clearSimulation: function () {
+		state.nodes.forEach(function (d) { if (d.dforce) { d.dforce.simulated = null; } });
+		changed();
+		return 0;
+	}
+};
+
+var ACTIONS = [
+	{ cls: "DzAddDForceModifierDynamicSurfaceAction", text: "Add dForce Modifier: &Dynamic Surface", run: addDForce(1) },
+	{ cls: "DzAddDForceModifierStaticSurfaceAction", text: "Add dForce Modifier: &Static Surface", run: addDForce(0) },
+	{ cls: "DzDForceAddOnAction", text: "Add dForce Modifier: Dynamic Surface Add-On", run: addDForce(2) },
+	{ cls: "DzDForceRemoveAction", text: "&Remove dForce Modifier", run: function () {
+		state.nodes.forEach(function (d) { if (d.selected && d.dforce) { delete d.dforce; changed(); } });
+	} },
+	{ cls: "DzDForceClearAction", text: "Clear dForce Simulation from Selected Item(s)", run: function () {
+		state.nodes.forEach(function (d) { if (d.selected && d.dforce) { d.dforce.simulated = null; changed(); } });
+	} }
+];
+
+function action(a) {
+	return { text: a.text, className: function () { return a.cls; }, trigger: function () { a.run(); } };
+}
+
+var actionMgr = {
+	findAction: function (cls) {
+		var hit = ACTIONS.filter(function (a) { return a.cls === cls; })[0];
+		return hit ? action(hit) : null;
+	},
+	getNumActions: function () { return ACTIONS.length; },
+	getAction: function (k) { return action(ACTIONS[k]); }
+};
+
 global.App = {
 	longVersionString: "6.25.2026.14722",
 	platform: function () { return 2; },
@@ -1222,7 +1441,8 @@ global.App = {
 			}
 		};
 	},
-	getRenderMgr: function () { return renderMgr; }
+	getRenderMgr: function () { return renderMgr; },
+	getSimulationMgr: function () { return state.noDForce ? null : simulationMgr; }
 };
 
 // ---------------------------------------------------- layered images ----
@@ -1330,6 +1550,7 @@ global.Image = function (file) {
 };
 
 global.MainWindow = {
+	getActionMgr: function () { return actionMgr; },
 	getViewportMgr: function () {
 		return { getActiveViewport: function () { return { get3DViewport: function () { return viewport3d; } }; } };
 	}

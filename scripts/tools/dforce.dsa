@@ -1,0 +1,914 @@
+var ENGINE_CLASS = "DzDForceEngine";
+
+var SETTINGS = {
+	frames: ["Frame(s) to Simulate", "Frames to Simulate"],
+	start_frame: ["Start Frame"],
+	end_frame: ["End Frame"],
+	from_memorized_pose: ["Start Bones From Memorized Pose"],
+	pose_transition_time: ["Pose Transition Time"],
+	initialization_time: ["Initialization Time"],
+	stabilization_time: ["Stabilization Time"],
+	gravity: ["Gravity"],
+	air_resistance: ["Air Resistance"],
+	fps_multiplier: ["Frames Per Second (FPS) Multiplier", "FPS Multiplier", "Frames Per Second Multiplier"],
+	subframes: ["Subframes"],
+	iterations: ["Iterations (Per Subframe)", "Iterations"],
+	collision_mode: ["Collision Mode"],
+	collision_iterations: ["Collision Iterations (Per Subframe)", "Collision Iterations"],
+	collision_mesh_resolution: ["Collision Mesh Resolution"]
+};
+
+var ENUM_WORDS = {
+	frames: { current: ["current"], play_range: ["timeline", "play range"], custom: ["custom"] },
+	collision_mode: { best: ["best"], better: ["better"], good: ["good"] },
+	collision_mesh_resolution: { base: ["base"], viewport: ["viewport"] }
+};
+
+var SURFACE = {
+	dynamics_strength: [["Dynamics Strength"], "DynamicsStrength"],
+	friction: [["Friction"], "Friction"],
+	stretch_stiffness: [["Stretch Stiffness"], "StretchStiffness"],
+	shear_stiffness: [["Shear Stiffness (Quads)", "Shear Stiffness"], "ShearStiffness"],
+	bend_stiffness: [["Bend Stiffness"], "BendStiffness"],
+	buckling_stiffness: [["Buckling Stiffness"], "BucklingStiffness"],
+	buckling_ratio: [["Buckling Ratio"], "BucklingRatio"],
+	density: [["Density (GSM)", "Density"], "Density"],
+	contraction_expansion_ratio: [["Contraction-Expansion Ratio"], "ContractionExpansionRatio"],
+	damping: [["Damping"], "Damping"],
+	collision_offset: [["Collision Offset"], "CollisionOffset"],
+	collision_layer: [["Collision Layer"], "CollisionLayer"],
+	self_collide: [["Self Collide"], "SelfCollide"]
+};
+
+var NODE = {
+	object_type: ["Simulation Object Type"],
+	base_shape: ["Simulation Base Shape"],
+	freeze: ["Freeze Simulation"],
+	visible_in_simulation: ["Visible in Simulation"]
+};
+
+var OBJECT_TYPES = { "static": "Static Surface", dynamic: "Dynamic Surface", dynamic_add_on: "Dynamic Surface Add-On" };
+
+var ACTIONS = {
+	dynamic: { classes: ["DzAddDForceModifierDynamicSurfaceAction"], texts: ["Add dForce Modifier: Dynamic Surface"] },
+	"static": { classes: ["DzAddDForceModifierStaticSurfaceAction"], texts: ["Add dForce Modifier: Static Surface"] },
+	dynamic_add_on: {
+		classes: ["DzAddDForceModifierDynamicSurfaceAddOnAction"],
+		texts: ["Add dForce Modifier: Dynamic Surface Add-On"]
+	},
+	remove: { classes: ["DzRemoveDForceModifierAction"], texts: ["Remove dForce Modifier"] },
+	clear: {
+		classes: ["DzClearSelectedSimulationAction", "DzDForceClearSelectedAction"],
+		texts: ["Clear dForce Simulation from Selected Item(s)", "Clear Simulation from Selected Item(s)"]
+	}
+};
+
+function norm(s) {
+	return String(s === undefined || s === null ? "" : s).toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function simMgr() {
+	var mgr = null;
+	try { mgr = App.getSimulationMgr(); } catch (e) { mgr = null; }
+	if (!mgr) {
+		throw DazMcp.fail("dforce_unavailable", "This Daz Studio has no simulation manager; dForce needs Daz Studio " +
+			"4.10 or later.");
+	}
+	return mgr;
+}
+
+function dforceEngine(mgr, activate) {
+	var eng = null;
+	var active = null;
+	try { eng = mgr.findSimulationEngine(ENGINE_CLASS); } catch (e) { eng = null; }
+	try { active = mgr.getActiveSimulationEngine(); } catch (e2) { active = null; }
+	if (!eng) { eng = active; }
+	if (!eng) {
+		throw DazMcp.fail("dforce_unavailable", "No dForce simulation engine is loaded. Check that the dForce " +
+			"plug-in is installed and that the graphics card's OpenCL driver works.");
+	}
+	if (activate && active !== eng && DazMcp.className(active) !== DazMcp.className(eng)) {
+		try { mgr.setActiveSimulationEngine(eng); } catch (e3) { DazMcp.log("Could not make dForce the active engine."); }
+	}
+	return eng;
+}
+
+function engineNames(mgr) {
+	var out = [];
+	var i, n;
+	try { n = mgr.getNumSimulationEngines(); } catch (e) { n = 0; }
+	for (i = 0; i < n; i++) { out.push(DazMcp.className(mgr.getSimulationEngine(i))); }
+	return out;
+}
+
+function settingElements(mgr, eng) {
+	var list = [];
+	var out = [];
+	var stack, el, i, n;
+	try { list = mgr.getSimulationElementObjects() || []; } catch (e) { list = []; }
+	if (!list.length && eng) {
+		try { list = eng.getSimulationElements([]) || []; } catch (e2) { list = []; }
+	}
+	stack = [];
+	for (i = 0; i < list.length; i++) { stack.push(list[i]); }
+	while (stack.length) {
+		el = stack.shift();
+		if (!el) { continue; }
+		out.push(el);
+		try { n = el.getNumElementChildren(); } catch (e3) { n = 0; }
+		for (i = 0; i < n; i++) { stack.push(el.getElementChild(i)); }
+	}
+	return out;
+}
+
+function propsOf(el) {
+	var out = [];
+	var all, i, n;
+	try {
+		all = el.getPropertyGroups().getAllProperties();
+		if (all && all.length) { return all; }
+	} catch (e) { all = null; }
+	try { n = el.getNumProperties(); } catch (e2) { n = 0; }
+	for (i = 0; i < n; i++) { out.push(el.getProperty(i)); }
+	return out;
+}
+
+function findIn(el, labels) {
+	var p, tree, i, list, wanted;
+	if (!el) { return null; }
+	p = DazMcp.findProp(el, labels);
+	if (p) { return p; }
+	try { tree = el.getPropertyGroups(); } catch (e) { tree = null; }
+	for (i = 0; tree && i < labels.length; i++) {
+		try { p = tree.findPropertyByLabel(labels[i]) || tree.findProperty(labels[i]); } catch (e2) { p = null; }
+		if (p) { return p; }
+	}
+	wanted = [];
+	for (i = 0; i < labels.length; i++) { wanted.push(norm(labels[i])); }
+	list = propsOf(el);
+	for (i = 0; i < list.length; i++) {
+		if (wanted.indexOf(norm(list[i].getLabel())) >= 0 || wanted.indexOf(norm(list[i].getName())) >= 0) {
+			return list[i];
+		}
+	}
+	return null;
+}
+
+function findSetting(elements, labels) {
+	var i, p;
+	for (i = 0; i < elements.length; i++) {
+		p = findIn(elements[i], labels);
+		if (p) { return p; }
+	}
+	return null;
+}
+
+function enumItems(p) {
+	var out = [];
+	var i, n;
+	try { n = p.getNumItems(); } catch (e) { n = 0; }
+	for (i = 0; i < n; i++) { out.push(String(p.getItem(i))); }
+	return out;
+}
+
+var BOOL_WORDS = { "true": ["on", "yes", "true", "enabled"], "false": ["off", "no", "false", "disabled"] };
+
+function setEnum(p, key, value) {
+	var items = enumItems(p);
+	var words = (ENUM_WORDS[key] || {})[value];
+	var i, j;
+	if (typeof value === "number") { p.setValue(value); return; }
+	if (typeof value === "boolean") {
+		for (i = 0; i < items.length; i++) {
+			if (BOOL_WORDS[String(value)].indexOf(norm(items[i])) >= 0) { p.setValue(i); return; }
+		}
+	}
+	for (i = 0; i < items.length; i++) {
+		if (norm(items[i]) === norm(value)) { p.setValue(i); return; }
+	}
+	for (j = 0; words && j < words.length; j++) {
+		for (i = 0; i < items.length; i++) {
+			if (items[i].toLowerCase().indexOf(words[j]) >= 0) { p.setValue(i); return; }
+		}
+	}
+	throw DazMcp.fail("bad_args", p.getLabel() + " has no option " + value + ".", { options: items });
+}
+
+function valueOf(p) {
+	var info = DazMcp.propInfo(p);
+	return info.value;
+}
+
+function describeProp(p) {
+	var info = DazMcp.propInfo(p);
+	var out = { label: info.label, value: info.value };
+	if (info.type === "enum") { out.options = enumItems(p); }
+	if (info.min !== undefined) { out.min = info.min; out.max = info.max; }
+	return out;
+}
+
+function applyValue(p, key, value) {
+	if (DazMcp.propType(p) === "enum") { setEnum(p, key, value); } else { DazMcp.setPropValue(p, value); }
+}
+
+function applySettings(elements, values) {
+	var out = { changed: [], not_found: [] };
+	var key, p, before;
+	for (key in values) {
+		if (!values.hasOwnProperty(key)) { continue; }
+		p = findSetting(elements, SETTINGS[key] || [key]);
+		if (!p) { out.not_found.push(key); continue; }
+		before = valueOf(p);
+		applyValue(p, key, values[key]);
+		out.changed.push({ key: key, label: p.getLabel(), before: before, value: valueOf(p) });
+	}
+	return out;
+}
+
+function settingsReport(elements) {
+	var out = {};
+	var key, p;
+	for (key in SETTINGS) {
+		if (!SETTINGS.hasOwnProperty(key)) { continue; }
+		p = findSetting(elements, SETTINGS[key]);
+		out[key] = p ? valueOf(p) : null;
+	}
+	return out;
+}
+
+function allSettings(elements) {
+	var out = [];
+	var i, j, list, hidden, d;
+	for (i = 0; i < elements.length; i++) {
+		list = propsOf(elements[i]);
+		for (j = 0; j < list.length; j++) {
+			try { hidden = list[j].isHidden && list[j].isHidden(); } catch (e) { hidden = false; }
+			if (hidden) { continue; }
+			d = describeProp(list[j]);
+			try { d.element = String(elements[i].name || elements[i].getName()); } catch (e2) { d.element = null; }
+			out.push(d);
+		}
+	}
+	return out;
+}
+
+function dforceModifier(node) {
+	var obj, i, n, m;
+	try { obj = node.getObject(); } catch (e) { obj = null; }
+	if (!obj) { return null; }
+	try { n = obj.getNumModifiers(); } catch (e2) { n = 0; }
+	for (i = 0; i < n; i++) {
+		m = obj.getModifier(i);
+		if (DazMcp.inherits(m, "DzDForceModifier") || /dforce/i.test(DazMcp.className(m))) { return m; }
+	}
+	return null;
+}
+
+function nodeProp(node, key) {
+	return DazMcp.findPropDeep(node, NODE[key]);
+}
+
+function objectType(node) {
+	var p = nodeProp(node, "object_type");
+	var text;
+	if (!dforceModifier(node) && !p) { return null; }
+	if (!p) { return "unknown"; }
+	text = norm(valueOf(p));
+	if (text.indexOf("addon") >= 0) { return "dynamic_add_on"; }
+	if (text.indexOf("dynamic") >= 0) { return "dynamic"; }
+	if (text.indexOf("static") >= 0) { return "static"; }
+	return "unknown";
+}
+
+function isDynamic(type) {
+	return type === "dynamic" || type === "dynamic_add_on" || type === "unknown";
+}
+
+function isFrozen(node) {
+	var p = nodeProp(node, "freeze");
+	return p ? !!valueOf(p) : false;
+}
+
+function visibleInSimulation(node) {
+	var p;
+	if (typeof node.isVisibleInSimulation === "function") { return !!tryCall(node, "isVisibleInSimulation"); }
+	p = nodeProp(node, "visible_in_simulation");
+	return p ? !!valueOf(p) : true;
+}
+
+function setVisibleInSimulation(node, on) {
+	var p;
+	if (typeof node.setVisibleInSimulation === "function") {
+		node.setVisibleInSimulation(on);
+		return true;
+	}
+	p = nodeProp(node, "visible_in_simulation");
+	if (!p) { return false; }
+	DazMcp.setPropValue(p, on);
+	return true;
+}
+
+function shapeOf(node) {
+	try { return node.getObject().getCurrentShape(); } catch (e) { return null; }
+}
+
+function materials(node) {
+	var shape = shapeOf(node);
+	var out = [];
+	var i, n;
+	try { n = shape ? shape.getNumMaterials() : 0; } catch (e) { n = 0; }
+	for (i = 0; i < n; i++) { out.push(shape.getMaterial(i)); }
+	return out;
+}
+
+function provider(shape, mat) {
+	var names = [mat.getName(), mat.getLabel()];
+	var i, p;
+	if (!shape || typeof shape.findSimulationSettingsProvider !== "function") { return null; }
+	for (i = 0; i < names.length; i++) {
+		try { p = shape.findSimulationSettingsProvider(String(names[i])); } catch (e) { p = null; }
+		if (p) { return p; }
+	}
+	return null;
+}
+
+function propAccess(p) {
+	return {
+		label: String(p.getLabel()),
+		get: function () { return valueOf(p); },
+		set: function (v) { DazMcp.setPropValue(p, v); }
+	};
+}
+
+function surfaceAccess(prov, mat, key) {
+	var spec = SURFACE[key] || [[key], String(key).replace(/[^A-Za-z0-9]/g, "")];
+	var labels = spec[0];
+	var method = spec[1];
+	var p = null;
+	if (prov) {
+		p = findIn(prov, labels);
+		if (!p && typeof prov["get" + method + "Control"] === "function") {
+			try { p = prov["get" + method + "Control"](); } catch (e) { p = null; }
+		}
+		if (p) { return propAccess(p); }
+		if (typeof prov["get" + method] === "function" && typeof prov["set" + method] === "function") {
+			return {
+				label: labels[0],
+				get: function () { return prov["get" + method](); },
+				set: function (v) { prov["set" + method](v); }
+			};
+		}
+	}
+	p = findIn(mat, labels);
+	return p ? propAccess(p) : null;
+}
+
+function roundValue(v) {
+	return typeof v === "number" ? DazMcp.round(v, 4) : v;
+}
+
+function surfacesInfo(node) {
+	var shape = shapeOf(node);
+	var mats = materials(node);
+	var out = [];
+	var i, key, prov, acc, entry;
+	for (i = 0; i < mats.length; i++) {
+		prov = provider(shape, mats[i]);
+		entry = { surface: String(mats[i].getLabel()), settings: {} };
+		for (key in SURFACE) {
+			if (!SURFACE.hasOwnProperty(key)) { continue; }
+			acc = surfaceAccess(prov, mats[i], key);
+			if (acc) { entry.settings[key] = roundValue(acc.get()); }
+		}
+		out.push(entry);
+	}
+	return out;
+}
+
+function applySurfaces(node, spec) {
+	var shape = shapeOf(node);
+	var mats = materials(node);
+	var out = { changed: {}, not_found: [], unknown_surfaces: [] };
+	var order = [];
+	var name, i, j, targets, prov, acc, key, values, label;
+	if (spec.hasOwnProperty("*")) { order.push("*"); }
+	for (name in spec) {
+		if (spec.hasOwnProperty(name) && name !== "*") { order.push(name); }
+	}
+	for (j = 0; j < order.length; j++) {
+		name = order[j];
+		targets = [];
+		for (i = 0; i < mats.length; i++) {
+			if (name === "*" || DazMcp.lower(mats[i].getLabel()) === DazMcp.lower(name) ||
+					DazMcp.lower(mats[i].getName()) === DazMcp.lower(name)) {
+				targets.push(mats[i]);
+			}
+		}
+		if (!targets.length) { out.unknown_surfaces.push(name); continue; }
+		values = spec[name];
+		for (i = 0; i < targets.length; i++) {
+			prov = provider(shape, targets[i]);
+			label = String(targets[i].getLabel());
+			for (key in values) {
+				if (!values.hasOwnProperty(key)) { continue; }
+				acc = surfaceAccess(prov, targets[i], key);
+				if (!acc) {
+					if (out.not_found.indexOf(key) < 0) { out.not_found.push(key); }
+					continue;
+				}
+				acc.set(values[key]);
+				out.changed[label] = out.changed[label] || {};
+				out.changed[label][key] = roundValue(acc.get());
+			}
+		}
+	}
+	return out;
+}
+
+function itemInfo(node, detail) {
+	var type = objectType(node);
+	var target = null;
+	var out, p;
+	try { target = node.getFollowTarget ? node.getFollowTarget() : null; } catch (e) { target = null; }
+	out = {
+		item: String(node.getLabel()),
+		ref: DazMcp.refOf(node),
+		type: type,
+		frozen: type ? isFrozen(node) : false,
+		visible_in_simulation: visibleInSimulation(node),
+		fitted_to: target ? String(target.getLabel()) : null
+	};
+	if (detail) {
+		p = nodeProp(node, "base_shape");
+		out.base_shape = p ? valueOf(p) : null;
+		out.surfaces = type ? surfacesInfo(node) : [];
+	}
+	return out;
+}
+
+function dforceItems() {
+	var all = Scene.getNodeList();
+	var out = [];
+	var i;
+	for (i = 0; i < all.length; i++) {
+		if (DazMcp.isBone(all[i])) { continue; }
+		if (objectType(all[i])) { out.push(all[i]); }
+	}
+	return out;
+}
+
+function findAction(spec) {
+	var mgr = null;
+	var wanted = [];
+	var i, n, a, text;
+	try { mgr = MainWindow.getActionMgr(); } catch (e) { mgr = null; }
+	if (!mgr) { return null; }
+	for (i = 0; i < spec.classes.length; i++) {
+		try { a = mgr.findAction(spec.classes[i]); } catch (e2) { a = null; }
+		if (a) { return a; }
+	}
+	for (i = 0; i < spec.texts.length; i++) { wanted.push(norm(spec.texts[i])); }
+	try { n = mgr.getNumActions(); } catch (e3) { n = 0; }
+	for (i = 0; i < n; i++) {
+		a = mgr.getAction(i);
+		try { text = typeof a.text === "function" ? a.text() : a.text; } catch (e4) { text = ""; }
+		if (wanted.indexOf(norm(String(text).replace(/&/g, ""))) >= 0) { return a; }
+	}
+	return null;
+}
+
+function withSelection(nodes, work) {
+	var before = Scene.getSelectedNodeList ? Scene.getSelectedNodeList() : [];
+	var i;
+	Scene.selectAllNodes(false);
+	for (i = 0; i < nodes.length; i++) { nodes[i].select(true); }
+	if (nodes.length && typeof Scene.setPrimarySelection === "function") { Scene.setPrimarySelection(nodes[0]); }
+	try {
+		return work();
+	} finally {
+		Scene.selectAllNodes(false);
+		for (i = 0; i < before.length; i++) {
+			try { before[i].select(true); } catch (e) { DazMcp.log("A selected node is gone."); }
+		}
+	}
+}
+
+function trigger(kind, nodes) {
+	var action = findAction(ACTIONS[kind]);
+	if (!action) {
+		throw DazMcp.fail("dforce_unavailable", "Daz Studio has no \"" + ACTIONS[kind].texts[0] +
+			"\" action. Check that the dForce plug-in is installed.");
+	}
+	withSelection(nodes, function () {
+		action.trigger();
+		DazMcp.flushEvents();
+	});
+}
+
+function requireItems(refs, what) {
+	var out = [];
+	var i;
+	if (!DazMcp.isArray(refs) || !refs.length) { throw DazMcp.fail("bad_args", what + " is required."); }
+	for (i = 0; i < refs.length; i++) { out.push(DazMcp.requireNode(refs[i], what)); }
+	return out;
+}
+
+function tryCall(obj, method) {
+	try { return obj && typeof obj[method] === "function" ? obj[method]() : null; } catch (e) { return null; }
+}
+
+function errorText(err) {
+	var code;
+	if (err === undefined || err === null) { return null; }
+	try { code = Number(err.valueOf()); } catch (e) { code = Number(err); }
+	if (!code || isNaN(code)) { return null; }
+	try {
+		if (typeof getErrorMessage === "function") { return String(getErrorMessage(err)); }
+	} catch (e2) {
+		return "error " + code;
+	}
+	return "error " + code;
+}
+
+function rotationControls(bone) {
+	var out = [];
+	var names = ["getXRotControl", "getYRotControl", "getZRotControl"];
+	var i, c;
+	for (i = 0; i < names.length; i++) {
+		c = tryCall(bone, names[i]);
+		if (c) { out.push(c); }
+	}
+	return out;
+}
+
+function memorizedPose(fig) {
+	var bones = DazMcp.bones(fig);
+	var posed = [];
+	var i, j, ctls, d;
+	for (i = 0; i < bones.length; i++) {
+		ctls = rotationControls(bones[i]);
+		for (j = 0; j < ctls.length; j++) {
+			try { d = ctls[j].getDefaultValue(); } catch (e) { d = 0; }
+			if (Math.abs(d) > 0.5) { posed.push(String(bones[i].getName())); break; }
+		}
+	}
+	return { posed_bones: posed.length, sample: posed.slice(0, 8) };
+}
+
+function zeroMemorized(figs) {
+	var saved = [];
+	var f, bones, i, j, ctls, d;
+	for (f = 0; f < figs.length; f++) {
+		bones = DazMcp.bones(figs[f]);
+		for (i = 0; i < bones.length; i++) {
+			ctls = rotationControls(bones[i]);
+			for (j = 0; j < ctls.length; j++) {
+				try { d = ctls[j].getDefaultValue(); } catch (e) { d = 0; }
+				if (Math.abs(d) < 0.000001) { continue; }
+				if (typeof ctls[j].setDefaultValue !== "function") {
+					restoreDefaults(saved);
+					throw DazMcp.fail("dforce_unavailable", "This Daz Studio cannot change the memorized pose from a " +
+						"script; use start_pose=\"memorized\" after Edit > Figure > Zero > Zero Figure Pose and " +
+						"Edit > Figure > Memorize > Memorize Figure Pose, then pose the figure again.");
+				}
+				saved.push([ctls[j], d]);
+				ctls[j].setDefaultValue(0);
+			}
+		}
+	}
+	return saved;
+}
+
+function restoreDefaults(saved) {
+	var i;
+	for (i = 0; i < saved.length; i++) {
+		try { saved[i][0].setDefaultValue(saved[i][1]); } catch (e) { DazMcp.log("A memorized value could not be put back."); }
+	}
+}
+
+function connectSignal(obj, name, fn) {
+	try {
+		if (obj && obj[name] && typeof obj[name].connect === "function") {
+			obj[name].connect(fn);
+			return function () {
+				try { obj[name].disconnect(fn); } catch (e) { DazMcp.log("Could not disconnect " + name + "."); }
+				return true;
+			};
+		}
+	} catch (e2) { DazMcp.log("Could not connect " + name + "."); }
+	return null;
+}
+
+function isBusy(mgr) {
+	if (typeof mgr.isSimulating === "function") { return !!tryCall(mgr, "isSimulating"); }
+	if (typeof backgroundProgressIsActive === "function") { return !!backgroundProgressIsActive(); }
+	return false;
+}
+
+function waitDone(mgr, seconds, signals) {
+	var start = new Date().getTime();
+	var limit = (seconds || 1800) * 1000;
+	var seenBusy = false;
+	var busy, elapsed;
+	DazMcp.flushEvents(2);
+	while (true) {
+		busy = isBusy(mgr);
+		elapsed = new Date().getTime() - start;
+		if (busy) { seenBusy = true; }
+		if (!busy && (signals.finished !== null || seenBusy || !signals.connected || elapsed > 3000)) { return true; }
+		if (elapsed > limit) { return false; }
+		if (typeof processEvents === "function") { processEvents(); }
+		if (typeof sleep === "function") { sleep(100); }
+	}
+}
+
+function ownerOf(node) {
+	var t = null;
+	try { t = node.getFollowTarget ? node.getFollowTarget() : null; } catch (e) { t = null; }
+	return t;
+}
+
+function addUnique(list, node) {
+	var i;
+	if (!node) { return; }
+	for (i = 0; i < list.length; i++) { if (DazMcp.same(list[i], node)) { return; } }
+	list.push(node);
+}
+
+function rootFigure(node) {
+	var cur = node;
+	var guard = 0;
+	var next = ownerOf(cur);
+	while (next && guard < 20) { cur = next; next = ownerOf(cur); guard++; }
+	return cur;
+}
+
+function simulationPlan(args) {
+	var plan = { dynamic: [], colliders: [], figures: [], skipped: [], custom: !!(args.items && args.items.length) };
+	var items, i, j, type, fig, kids, all;
+	if (plan.custom) {
+		items = requireItems(args.items, "items");
+		for (i = 0; i < items.length; i++) {
+			type = objectType(items[i]);
+			if (!type || type === "static") {
+				throw DazMcp.fail("no_dforce", items[i].getLabel() + (type ? " has a static dForce modifier: it only " +
+					"collides." : " has no dForce modifier.") + " Give it one with dforce_setup(items, " +
+					"modifier=\"dynamic\").", { item: String(items[i].getLabel()) });
+			}
+			if (isFrozen(items[i]) || !visibleInSimulation(items[i])) {
+				throw DazMcp.fail("not_simulated", items[i].getLabel() + (isFrozen(items[i]) ? " is frozen" :
+					" is hidden from the simulation") + ", so dForce would leave it as it is. Use dforce_setup(items, " +
+					"freeze=false, visible_in_simulation=true) first.", { item: String(items[i].getLabel()) });
+			}
+			addUnique(plan.dynamic, items[i]);
+		}
+	} else {
+		all = dforceItems();
+		for (i = 0; i < all.length; i++) {
+			type = objectType(all[i]);
+			if (!isDynamic(type)) { continue; }
+			if (isFrozen(all[i]) || !visibleInSimulation(all[i])) { plan.skipped.push(String(all[i].getLabel())); continue; }
+			addUnique(plan.dynamic, all[i]);
+		}
+		if (!plan.dynamic.length) {
+			throw DazMcp.fail("no_dforce_items", "Nothing in the scene has a dynamic dForce modifier" +
+				(plan.skipped.length ? " that is not frozen or hidden from the simulation (" + plan.skipped.join(", ") +
+					")" : "") + ". Give the clothing one with dforce_setup(items, modifier=\"dynamic\").",
+				{ skipped: plan.skipped });
+		}
+	}
+	for (i = 0; i < plan.dynamic.length; i++) {
+		fig = ownerOf(plan.dynamic[i]) ? rootFigure(plan.dynamic[i]) : null;
+		if (fig) { addUnique(plan.figures, fig); }
+	}
+	if (!plan.custom) { return plan; }
+	for (i = 0; i < plan.figures.length; i++) {
+		addUnique(plan.colliders, plan.figures[i]);
+		kids = DazMcp.followers(plan.figures[i]);
+		for (j = 0; j < kids.length; j++) {
+			if (isDynamic(objectType(kids[j])) || !visibleInSimulation(kids[j])) { continue; }
+			addUnique(plan.colliders, kids[j]);
+		}
+	}
+	if (args.colliders) {
+		items = requireItems(args.colliders, "colliders");
+		for (i = 0; i < items.length; i++) { addUnique(plan.colliders, items[i]); }
+	}
+	return plan;
+}
+
+function labelsOf(nodes) {
+	var out = [];
+	var i;
+	for (i = 0; i < nodes.length; i++) { out.push(String(nodes[i].getLabel())); }
+	return out;
+}
+
+function doInfo(args) {
+	var out = { available: true };
+	var mgr, eng, elements, items, i, node;
+	try {
+		mgr = simMgr();
+		eng = dforceEngine(mgr, false);
+	} catch (e) {
+		out.available = false;
+		out.reason = e.message;
+		return out;
+	}
+	out.engine = DazMcp.className(eng);
+	out.engines = engineNames(mgr);
+	try { out.active_engine = DazMcp.className(mgr.getActiveSimulationEngine()); } catch (e2) { out.active_engine = null; }
+	try { out.simulating = !!mgr.isSimulating(); } catch (e3) { out.simulating = null; }
+	elements = settingElements(mgr, eng);
+	out.settings = settingsReport(elements);
+	if (args.all_settings) { out.all_settings = allSettings(elements); }
+	if (!elements.length) { out.warning = "The simulation settings were not found; they cannot be read or changed."; }
+	items = dforceItems();
+	out.items = [];
+	for (i = 0; i < items.length; i++) { out.items.push(itemInfo(items[i], false)); }
+	if (args.item) {
+		node = DazMcp.requireNode(args.item, "item");
+		out.item = itemInfo(node, true);
+		if (out.item.fitted_to) { out.item.memorized_pose = memorizedPose(rootFigure(node)); }
+	}
+	out.frame = Scene.getFrame();
+	return out;
+}
+
+function changeModifier(node, want) {
+	var cur = objectType(node);
+	var p;
+	if (want === "none") {
+		if (!cur) { return null; }
+		trigger("remove", [node]);
+		if (objectType(node)) {
+			throw DazMcp.fail("dforce_failed", "Daz Studio did not remove the dForce modifier from " + node.getLabel() + ".");
+		}
+		return "removed";
+	}
+	if (!OBJECT_TYPES.hasOwnProperty(want)) { throw DazMcp.fail("bad_args", "Unknown modifier " + want + "."); }
+	if (cur === want) { return null; }
+	if (!cur) {
+		trigger(want, [node]);
+		if (!objectType(node)) {
+			throw DazMcp.fail("dforce_failed", "Daz Studio did not add a dForce modifier to " + node.getLabel() +
+				". Only items with geometry can have one.", { item: String(node.getLabel()) });
+		}
+		cur = objectType(node);
+		if (cur === want || cur === "unknown") { return "added"; }
+	}
+	p = nodeProp(node, "object_type");
+	if (!p) {
+		throw DazMcp.fail("dforce_failed", node.getLabel() + " has a dForce modifier without a Simulation Object Type.");
+	}
+	setEnum(p, "object_type", OBJECT_TYPES[want]);
+	return "changed";
+}
+
+function doSetup(args) {
+	var nodes = requireItems(args.items, "items");
+	var out = { items: [] };
+	var i, node, res, p, done;
+	for (i = 0; i < nodes.length; i++) {
+		node = nodes[i];
+		res = { item: String(node.getLabel()), done: [], not_found: [] };
+		if (!shapeOf(node) && args.modifier && args.modifier !== "none") {
+			throw DazMcp.fail("bad_args", node.getLabel() + " has no geometry, so it cannot have a dForce modifier.");
+		}
+		if (args.modifier) {
+			done = changeModifier(node, args.modifier);
+			if (done) { res.done.push("modifier_" + done); }
+		}
+		if (args.freeze !== undefined && args.freeze !== null) {
+			p = nodeProp(node, "freeze");
+			if (p) { DazMcp.setPropValue(p, !!args.freeze); res.done.push(args.freeze ? "frozen" : "unfrozen"); }
+			else { res.not_found.push("freeze"); }
+		}
+		if (args.visible_in_simulation !== undefined && args.visible_in_simulation !== null) {
+			if (setVisibleInSimulation(node, !!args.visible_in_simulation)) { res.done.push("visible_in_simulation"); }
+			else { res.not_found.push("visible_in_simulation"); }
+		}
+		if (args.surfaces) {
+			if (!objectType(node)) {
+				throw DazMcp.fail("no_dforce", node.getLabel() + " has no dForce modifier, so its surfaces have no " +
+					"simulation settings. Pass modifier=\"dynamic\" too.", { item: String(node.getLabel()) });
+			}
+			res.surfaces = applySurfaces(node, args.surfaces);
+			if (res.surfaces.not_found.length || res.surfaces.unknown_surfaces.length) {
+				res.surfaces.hint = "dforce_info(item) lists the item's surfaces and the settings found on each.";
+			}
+			res.done.push("surfaces");
+		}
+		res.now = itemInfo(node, false);
+		out.items.push(res);
+	}
+	return out;
+}
+
+function doClear(args) {
+	var mgr = simMgr();
+	var err, nodes;
+	dforceEngine(mgr, true);
+	if (!args.items || !args.items.length) {
+		err = errorText(mgr.clearSimulation());
+		if (err) { throw DazMcp.fail("dforce_failed", "Daz Studio could not clear the simulation: " + err); }
+		return { cleared: "all" };
+	}
+	nodes = requireItems(args.items, "items");
+	trigger("clear", nodes);
+	return { cleared: labelsOf(nodes) };
+}
+
+function doSimulate(args) {
+	var mgr = simMgr();
+	var eng = dforceEngine(mgr, true);
+	var elements = settingElements(mgr, eng);
+	var plan = simulationPlan(args);
+	var out = { warnings: [] };
+	var memorized = {};
+	var signals = { finished: null, connected: false };
+	var errors = [];
+	var saved = [];
+	var settings, nodes, disconnect, err, done, started, i, key, p, off;
+	if (!elements.length) {
+		out.warnings.push("The simulation settings were not found, so they were left as they are in the Simulation " +
+			"Settings pane.");
+	}
+	settings = elements.length ? applySettings(elements, args.settings || {}) : { changed: [], not_found: [] };
+	if (settings.not_found.length) {
+		out.warnings.push("Not found in the simulation settings: " + settings.not_found.join(", ") +
+			". dforce_info(all_settings=true) lists the real ones.");
+	}
+	for (i = 0; i < plan.figures.length; i++) {
+		memorized[String(plan.figures[i].getLabel())] = memorizedPose(plan.figures[i]);
+	}
+	if (args.start_pose === "zero") {
+		saved = zeroMemorized(plan.figures);
+	} else if (args.start_pose !== "current") {
+		for (key in memorized) {
+			if (memorized.hasOwnProperty(key) && memorized[key].posed_bones) {
+				out.warnings.push("The memorized pose of " + key + " is not the zero pose (" +
+					memorized[key].posed_bones + " bones turned): the cloth starts from that pose. If it starts " +
+					"inside the body, run again with start_pose=\"zero\".");
+			}
+		}
+	}
+	nodes = plan.dynamic.concat(plan.colliders);
+	off = connectSignal(mgr, "simulationFinished", function (ok) { signals.finished = !!ok; });
+	signals.connected = !!off;
+	disconnect = [off,
+		connectSignal(mgr, "simulationError", function (msg) { errors.push(String(msg)); }),
+		connectSignal(eng, "simulationError", function (msg) {
+			if (errors.indexOf(String(msg)) < 0) { errors.push(String(msg)); }
+		})];
+	started = new Date().getTime();
+	try {
+		err = plan.custom ? eng.customSimulate(nodes) : mgr.simulate();
+		done = waitDone(mgr, args.max_seconds, signals);
+	} finally {
+		for (i = 0; i < disconnect.length; i++) { if (disconnect[i]) { disconnect[i](); } }
+		if (saved.length && done !== false) { restoreDefaults(saved); }
+	}
+	out.seconds = DazMcp.round((new Date().getTime() - started) / 1000, 1);
+	if (!done) {
+		throw DazMcp.fail("timeout", "dForce is still simulating after " + Math.round(out.seconds) + " s; it goes on " +
+			"in Daz Studio. Wait for it, or press Cancel on its progress window." + (saved.length ? " The memorized " +
+			"pose stays at zero until then." : ""), { seconds: out.seconds, zero_pose_kept: saved.length > 0 });
+	}
+	err = errorText(err);
+	if (err || errors.length) {
+		throw DazMcp.fail("simulation_failed", "dForce could not simulate: " + (errors.length ? errors.join("; ") : err),
+			{ errors: errors, items: labelsOf(plan.dynamic) });
+	}
+	if (signals.finished === false) {
+		throw DazMcp.fail("simulation_failed", "The simulation stopped before the end: it was cancelled in Daz Studio " +
+			"or dForce gave up (often cloth that starts inside the body, or explodes).", { items: labelsOf(plan.dynamic) });
+	}
+	out.mode = plan.custom ? "items" : "scene";
+	out.simulated = labelsOf(plan.dynamic);
+	out.colliders = plan.custom ? labelsOf(plan.colliders) : "everything visible in the simulation";
+	if (plan.skipped.length) { out.skipped = plan.skipped; }
+	out.frame = Scene.getFrame();
+	out.settings = elements.length ? settingsReport(elements) : null;
+	out.settings_changed = settings.changed;
+	out.memorized_pose = memorized;
+	if (saved.length) { out.zero_pose = { values_zeroed: saved.length, restored: true }; }
+	out.finished_signal = signals.finished;
+	if (args.freeze_after) {
+		out.frozen = [];
+		for (i = 0; i < plan.dynamic.length; i++) {
+			p = nodeProp(plan.dynamic[i], "freeze");
+			if (p) { DazMcp.setPropValue(p, true); out.frozen.push(String(plan.dynamic[i].getLabel())); }
+		}
+	}
+	return out;
+}
+
+function dazmcpTool(args) {
+	var action = args.action || "info";
+	if (action === "info") { return doInfo(args); }
+	if (action === "setup") { return doSetup(args); }
+	if (action === "clear") { return doClear(args); }
+	if (action === "simulate") { return doSimulate(args); }
+	throw DazMcp.fail("bad_args", "Unknown action " + action + ".");
+}

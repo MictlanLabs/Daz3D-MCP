@@ -103,4 +103,5 @@ on the seat and both feet within 1 cm of the floor.
   attends to: another figure, a screen, the camera.
 - **Clothing.** A skirt or coat can pass through the seat while the skin does
   not: `fit_check(worn=true)` tests clothes too (their parts show as
-  `worn:<part>`); fix them with the garment's dials or `wearable_adjust`.
+  `worn:<part>`); fix them with the garment's dials or `wearable_adjust`, or
+  let them fall onto the body and the furniture with dForce (`dforce-clothing`).

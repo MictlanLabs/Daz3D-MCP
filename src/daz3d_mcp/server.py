@@ -14,7 +14,8 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, ContentBlock, ToolAnnotations
 from pydantic import Field
 
-from daz3d_mcp import __version__, anim_tools, asset_tools, checkpoint_tools, cull_tools, jobs, scene_tools, usage
+from daz3d_mcp import (__version__, anim_tools, asset_tools, checkpoint_tools, cull_tools, dforce_tools, jobs,
+                       scene_tools, usage)
 from daz3d_mcp.client import DazClient
 from daz3d_mcp.errors import DazToolError, error_result, find_daz_error
 from daz3d_mcp.paths import config_dir
@@ -48,6 +49,11 @@ render_animation and render_shots run as a job: render_job_status follows it
 Clothes from another Genesis generation: answer each Auto-Fit dialog with Accept
 (an outfit asks once per piece), then wearable_refit(figure, fix=true) rebuilds
 pieces left unconverted and repairs shoes that ended up misplaced.
+Clothing that does not sit right on a lying, sitting or kneeling figure: dForce
+lets it fall onto the body. dforce_info shows what has a dForce modifier,
+dforce_setup adds one (and fabric settings) to clothing that has none, and
+dforce_simulate runs the simulation from the memorized or zero pose to the
+current one; dforce_clear undoes it.
 Lighter renders: render_cull leaves out of the render what a camera cannot see
 (out of the picture, behind it, under other clothing); render, render_shots and
 render_animation do it per shot with cull=true.
@@ -61,8 +67,8 @@ and anim_offset change speed, timing and place; anim_foot_contact and
 anim_preview check the result.
 If your client has no skills, read the guides with daz_guide first: daz-basics,
 then scene-building, characters, faces, furniture-poses, dialogue-scenes,
-rendering, render-culling, cross-generation-clothing, third-party-assets and
-animation.
+rendering, render-culling, cross-generation-clothing, dforce-clothing,
+third-party-assets and animation.
 run_script runs free DazScript (ES5 JavaScript) for anything the named tools
 do not cover; prefer the named tools when they exist.
 """
@@ -126,6 +132,7 @@ def create_server(client: DazClient | None = None) -> FastMCP:
     culler = cull_tools.register(mcp, call, job_store)
     jobs.register(mcp, job_store)
     keeper = checkpoint_tools.register(mcp, call, culler, lambda: get_client().settings, job_store)
+    dforce_tools.register(mcp, call, keeper, job_store)
 
     # ------------------------------------------------------------ session --
     @mcp.tool(annotations=READ_ONLY)
