@@ -108,6 +108,8 @@ and the eyes; what stays is the set, the light and where the people are.
   with heavy hair in the set (9 beats at 1920x1080 and `max_time` 60 took
   about 16 minutes on an RTX 5060, some 105 s a beat). `cull=true` keeps a crowded set inside the
   card's memory (see `render-culling`).
+- The character on its own over the game's backgrounds (sprites, not CGs) is
+  `render_sprites`: see `character-sprites`.
 - Tested on Daz Studio 6.26 with a seated Genesis 9 and a standing Genesis
   8.1 Male about 90 cm apart: close-up, reverse close-up, both over the
   shoulder shots and a two shot cut on the same side of the line.

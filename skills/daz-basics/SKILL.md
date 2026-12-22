@@ -122,9 +122,17 @@ Combine `scene_info` with a capture:
 
 - `scene-building`: find content, place figures and props, cameras and lights.
 - `characters`: figures, character presets, shape dials, clothing, hair, poses.
+- `faces`: expressions, where the eyes look, eye color, skin and hair of the face.
+- `furniture-poses`: a figure sitting, lying or standing on chairs, sofas, beds and steps.
+- `cross-generation-clothing`: clothing and shoes made for another Genesis generation.
 - `dforce-clothing`: clothing that falls onto a lying, sitting or kneeling figure (dForce).
 - `rendering`: Iray settings, test and final renders.
+- `render-culling`: lighter renders that leave out what the camera cannot see.
+- `dialogue-scenes`: a conversation as a series of shots for a visual novel.
+- `character-sprites`: one character in many outfits, poses and expressions as transparent PNGs.
 - `third-party-assets`: .zip packages from other stores, OBJ/FBX import, imported garments as clothing.
+- `animation`: keyframes, presets, Mixamo FBX and BVH, checking motion.
+- `animation-loops`: loops that play over and over in a game, WebM for Ren'Py.
 
 Agents without skills support read them with `daz_guide(topic)`.
 

@@ -1,0 +1,442 @@
+var LANDMARKS = {
+	knee: [["l_shin", "lShin"], ["r_shin", "rShin"]],
+	thigh: [["l_thigh", "lThighBend"], ["r_thigh", "rThighBend"]],
+	waist: [["spine1", "abdomenLower"]],
+	chest: [["spine3", "chestLower"]],
+	neck: [["neck1", "neckLower"]],
+	head: [["head"]]
+};
+
+var BACKGROUND_PROPS = { draw_dome: ["Draw Dome"], draw_ground: ["Draw Ground"] };
+
+function rawOf(c) {
+	try { if (typeof c.getRawValue === "function") { return Number(c.getRawValue()); } } catch (e) { return Number(c.getValue()); }
+	return Number(c.getValue());
+}
+
+function defaultOf(c) {
+	try { return Number(c.getDefaultValue()) || 0; } catch (e) { return 0; }
+}
+
+function setIfChanged(c, v) {
+	if (Math.abs(rawOf(c) - v) > 1e-6) { c.setValue(v); return 1; }
+	return 0;
+}
+
+function boneControls(b) {
+	return [b.getXRotControl(), b.getYRotControl(), b.getZRotControl(),
+		b.getXPosControl(), b.getYPosControl(), b.getZPosControl()];
+}
+
+function rootControls(fig) {
+	return [fig.getXPosControl(), fig.getYPosControl(), fig.getZPosControl(),
+		fig.getXRotControl(), fig.getYRotControl(), fig.getZRotControl()];
+}
+
+function uniqueBones(fig) {
+	var all = DazMcp.bones(fig);
+	var seen = {};
+	var out = [];
+	var i, name;
+	for (i = 0; i < all.length; i++) {
+		name = String(all[i].getName());
+		if (seen[name]) { continue; }
+		seen[name] = true;
+		out.push(all[i]);
+	}
+	return out;
+}
+
+function poseDials(fig) {
+	var raw = DazMcp.morphList(fig, { include_hidden: true, raw: true, limit: 100000, controls: true }).raw;
+	var out = [];
+	var i, path;
+	for (i = 0; i < raw.length; i++) {
+		path = "";
+		try { path = String(raw[i].prop.getPath()); } catch (e) { path = ""; }
+		if (path.indexOf("/Pose Controls") === 0) { out.push(raw[i]); }
+	}
+	return out;
+}
+
+function readSnapshot(fig) {
+	var bones = uniqueBones(fig);
+	var dials = poseDials(fig);
+	var snap = { bones: [], dials: [], root: [] };
+	var animated = [];
+	var i, j, ctl, row, v;
+	for (i = 0; i < bones.length; i++) {
+		ctl = boneControls(bones[i]);
+		row = [String(bones[i].getName())];
+		for (j = 0; j < ctl.length; j++) {
+			row.push(rawOf(ctl[j]));
+			if (animated.length < 5 && DazMcp.isAnimated(ctl[j]) && animated.indexOf(row[0]) < 0) { animated.push(row[0]); }
+		}
+		snap.bones.push(row);
+	}
+	for (i = 0; i < dials.length; i++) {
+		v = rawOf(dials[i].prop);
+		if (Math.abs(v - defaultOf(dials[i].prop)) > 1e-6) { snap.dials.push([dials[i].name, v]); }
+	}
+	ctl = rootControls(fig);
+	for (i = 0; i < ctl.length; i++) { snap.root.push(rawOf(ctl[i])); }
+	return { snapshot: snap, animated: animated };
+}
+
+function checkSnapshot(snap) {
+	if (!snap || !DazMcp.isArray(snap.bones) || !DazMcp.isArray(snap.dials) || !DazMcp.isArray(snap.root)) {
+		throw DazMcp.fail("bad_args", "snapshot must be the one the begin action returned.");
+	}
+	return snap;
+}
+
+function applyPose(fig, snap, zero) {
+	var bones = uniqueBones(fig);
+	var dials = poseDials(fig);
+	var byBone = {};
+	var byDial = {};
+	var changed = 0;
+	var i, j, ctl, row, want;
+	for (i = 0; i < snap.bones.length; i++) { byBone[snap.bones[i][0]] = snap.bones[i]; }
+	for (i = 0; i < snap.dials.length; i++) { byDial[snap.dials[i][0]] = snap.dials[i][1]; }
+	for (i = 0; i < bones.length; i++) {
+		ctl = boneControls(bones[i]);
+		row = zero ? null : byBone[String(bones[i].getName())];
+		for (j = 0; j < ctl.length; j++) {
+			want = row ? row[j + 1] : defaultOf(ctl[j]);
+			changed += setIfChanged(ctl[j], want);
+		}
+	}
+	for (i = 0; i < dials.length; i++) {
+		want = !zero && byDial.hasOwnProperty(dials[i].name) ? byDial[dials[i].name] : defaultOf(dials[i].prop);
+		changed += setIfChanged(dials[i].prop, want);
+	}
+	return changed;
+}
+
+function applyRoot(fig, snap) {
+	var ctl = rootControls(fig);
+	var changed = 0;
+	var i;
+	for (i = 0; i < ctl.length && i < snap.root.length; i++) { changed += setIfChanged(ctl[i], snap.root[i]); }
+	return changed;
+}
+
+function nodeOf(id, what) {
+	var node = DazMcp.nodeById(id);
+	if (!node) { throw DazMcp.fail("not_found", "No node with ref #" + id + " (" + what + ") in the scene any more."); }
+	return node;
+}
+
+function boxOf(node) {
+	var b;
+	try { b = node.getWSBoundingBox(); } catch (e) { return null; }
+	if (!b || !b.isValid()) { return null; }
+	return { min: [b.min.x, b.min.y, b.min.z], max: [b.max.x, b.max.y, b.max.z] };
+}
+
+function grow(box, b) {
+	if (!b) { return box; }
+	if (!box) { return { min: b.min.slice(0), max: b.max.slice(0) }; }
+	var k;
+	for (k = 0; k < 3; k++) {
+		box.min[k] = Math.min(box.min[k], b.min[k]);
+		box.max[k] = Math.max(box.max[k], b.max[k]);
+	}
+	return box;
+}
+
+function isInside(node, fig) {
+	var n = node;
+	var guard = 0;
+	while (n && guard < 400) {
+		if (DazMcp.same(n, fig)) { return true; }
+		n = n.getNodeParent();
+		guard++;
+	}
+	return false;
+}
+
+function renderVisible(n) {
+	try { return !!n.isVisibleInRender(); } catch (e) { return true; }
+}
+
+function setRenderVisible(n, on) {
+	try { n.setVisibleInRender(on); return; } catch (e) { DazMcp.findProp(n, ["Visible in Render"]).setValue(on ? 1 : 0); }
+}
+
+function landmarkHeights(fig) {
+	var out = {};
+	var key, groups, g, k, bone, y;
+	for (key in LANDMARKS) {
+		if (!LANDMARKS.hasOwnProperty(key)) { continue; }
+		groups = LANDMARKS[key];
+		y = null;
+		for (g = 0; g < groups.length; g++) {
+			for (k = 0; k < groups[g].length; k++) {
+				bone = fig.findBone ? fig.findBone(groups[g][k]) : null;
+				if (!bone) { continue; }
+				y = y === null ? bone.getWSPos().y : Math.min(y, bone.getWSPos().y);
+				break;
+			}
+		}
+		if (y !== null) { out[key] = DazMcp.round(y, 2); }
+	}
+	return out;
+}
+
+function roundBox(b) {
+	var r = function (v) { return [DazMcp.round(v[0], 3), DazMcp.round(v[1], 3), DazMcp.round(v[2], 3)]; };
+	return b ? { min: r(b.min), max: r(b.max) } : null;
+}
+
+function cameraInfo(cam) {
+	var p = cam.getWSPos();
+	var size = DazMcp.renderSize();
+	return {
+		ref: DazMcp.refOf(cam), label: String(cam.getLabel()), position: [p.x, p.y, p.z],
+		forward: DazMcp.nodeDir(cam, [0, 0, -1]), right: DazMcp.nodeDir(cam, [1, 0, 0]), up: DazMcp.nodeDir(cam, [0, 1, 0]),
+		focal_length: DazMcp.getFocalLength(cam), width: size ? size.width : null, height: size ? size.height : null
+	};
+}
+
+function requireCamera(ref) {
+	var cam = DazMcp.requireNode(ref, "camera");
+	if (DazMcp.nodeType(cam) !== "camera") { throw DazMcp.fail("bad_args", ref + " is a " + DazMcp.nodeType(cam) + ", not a camera."); }
+	return cam;
+}
+
+function measure(args) {
+	var fig = DazMcp.requireFigure(args.figure);
+	var include = {};
+	var parts = [];
+	var box = null;
+	var i, node, all, type, b, id;
+	for (i = 0; i < (args.include || []).length; i++) { include[String(args.include[i])] = true; }
+	box = grow(box, boxOf(fig));
+	all = DazMcp.followers(fig);
+	for (i = 0; i < all.length; i++) {
+		id = DazMcp.idOf(all[i]);
+		if (!all[i].isVisible() && !include[id]) { continue; }
+		box = grow(box, boxOf(all[i]));
+		parts.push(String(all[i].getLabel()));
+	}
+	for (id in include) {
+		if (!include.hasOwnProperty(id)) { continue; }
+		box = grow(box, boxOf(nodeOf(id, "wardrobe")));
+	}
+	if (!box) { throw DazMcp.fail("bad_args", fig.getLabel() + " has no geometry to frame."); }
+	var others = [];
+	all = Scene.getNodeList();
+	for (i = 0; i < all.length && others.length < 500; i++) {
+		node = all[i];
+		type = DazMcp.nodeType(node);
+		if (type === "bone" || type === "camera" || type === "light" || type === "group" || type === "node") { continue; }
+		if (isInside(node, fig) || include[DazMcp.idOf(node)]) { continue; }
+		try { if (node.getFollowTarget && node.getFollowTarget() && isInside(node.getFollowTarget(), fig)) { continue; } } catch (e) { b = null; }
+		if (!node.isVisible() || !renderVisible(node)) { continue; }
+		b = boxOf(node);
+		if (!b) { continue; }
+		others.push({ id: DazMcp.idOf(node), label: String(node.getLabel()), min: b.min, max: b.max });
+	}
+	var out = {
+		figure: String(fig.getLabel()), box: roundBox(box), landmarks: landmarkHeights(fig),
+		forward: DazMcp.figureFrame(fig).forward, parts: parts, others: others
+	};
+	if (args.camera) { out.camera = cameraInfo(requireCamera(args.camera)); }
+	return out;
+}
+
+function placeCamera(args) {
+	var pos = DazMcp.checkVec(args.position, "position");
+	var rot = DazMcp.checkVec(args.rotation, "rotation");
+	var found = DazMcp.matchNodes(args.label);
+	var cams = [];
+	var i, cam, created, parent, v3d;
+	for (i = 0; i < found.length; i++) { if (DazMcp.nodeType(found[i]) === "camera") { cams.push(found[i]); } }
+	if (cams.length > 1) { throw DazMcp.ambiguous(args.label, cams); }
+	cam = cams.length ? cams[0] : null;
+	if (!cam && DazMcp.REF_PATTERN.test(String(args.label))) { cam = requireCamera(args.label); }
+	created = !cam;
+	if (!cam) {
+		cam = new DzBasicCamera();
+		cam.setLabel(args.label);
+		Scene.addNode(cam);
+	}
+	parent = cam.getNodeParent();
+	if (parent) {
+		throw DazMcp.fail("bad_args", "Camera " + cam.getLabel() + " is parented to " + parent.getLabel() +
+			"; give a camera without a parent, or another label to create one.");
+	}
+	if (args.focal_length) { DazMcp.setFocalLength(cam, args.focal_length); }
+	DazMcp.setTransform(cam, pos, rot, null);
+	v3d = DazMcp.viewport3d();
+	if (v3d) { v3d.setCamera(cam); }
+	var out = cameraInfo(cam);
+	out.created = created;
+	return out;
+}
+
+function readBackground() {
+	var out = {};
+	var key, p, bd;
+	for (key in BACKGROUND_PROPS) {
+		if (!BACKGROUND_PROPS.hasOwnProperty(key)) { continue; }
+		p = DazMcp.findRenderProp(BACKGROUND_PROPS[key]);
+		if (p) { out[key] = !!DazMcp.propInfo(p).value; }
+	}
+	bd = backdrop();
+	if (bd) { out.backdrop_render = backdropVisible(bd); }
+	return out;
+}
+
+function backdrop() {
+	try { return Scene.getBackdrop ? Scene.getBackdrop() : null; } catch (e) { return null; }
+}
+
+function backdropVisible(bd) {
+	try { return !!bd.isVisibleInRender(); } catch (e) { return null; }
+}
+
+function setBackground(values) {
+	var set = [];
+	var key, p, bd;
+	for (key in BACKGROUND_PROPS) {
+		if (!BACKGROUND_PROPS.hasOwnProperty(key) || values[key] === undefined || values[key] === null) { continue; }
+		p = DazMcp.findRenderProp(BACKGROUND_PROPS[key]);
+		if (!p || !!DazMcp.propInfo(p).value === !!values[key]) { continue; }
+		DazMcp.setPropValue(p, !!values[key]);
+		set.push(key);
+	}
+	bd = backdrop();
+	if (bd && values.backdrop_render !== undefined && values.backdrop_render !== null &&
+			backdropVisible(bd) !== null && backdropVisible(bd) !== !!values.backdrop_render) {
+		bd.setVisibleInRender(!!values.backdrop_render);
+		set.push("backdrop_render");
+	}
+	return set;
+}
+
+function transparent() {
+	var before = readBackground();
+	var created = null;
+	var node;
+	if (before.draw_dome === undefined && typeof DzEnvironmentNode !== "undefined") {
+		node = new DzEnvironmentNode();
+		node.setLabel("Environment Options");
+		Scene.addNode(node);
+		created = DazMcp.idOf(node);
+		before = readBackground();
+	}
+	var set = setBackground({ draw_dome: false, draw_ground: false, backdrop_render: false });
+	var out = { before: before, set: set, now: readBackground() };
+	if (created) { out.created_environment = created; }
+	if (out.now.draw_dome === undefined) {
+		out.warning = "Daz Studio has no Draw Dome setting here, so the background may not be transparent.";
+	}
+	return out;
+}
+
+function setVisibility(ids, on, render) {
+	var changed = [];
+	var missing = [];
+	var i, node;
+	for (i = 0; i < ids.length; i++) {
+		node = DazMcp.nodeById(ids[i]);
+		if (!node) { missing.push(String(ids[i])); continue; }
+		if (render) {
+			if (renderVisible(node) !== on) { setRenderVisible(node, on); changed.push(String(node.getLabel())); }
+		} else if (node.isVisible() !== on) {
+			node.setVisible(on);
+			changed.push(String(node.getLabel()));
+		}
+	}
+	return { changed: changed, missing: missing };
+}
+
+function begin(args) {
+	var fig = DazMcp.requireFigure(args.figure);
+	if (DazMcp.nodeType(fig) !== "figure") {
+		throw DazMcp.fail("bad_args", args.figure + " is clothing or hair fitted to " + fig.getFollowTarget().getLabel() +
+			"; give the figure.");
+	}
+	var read = readSnapshot(fig);
+	var wardrobe = [];
+	var i, node;
+	for (i = 0; i < (args.wardrobe || []).length; i++) {
+		node = DazMcp.requireNode(args.wardrobe[i], "outfit item");
+		if (DazMcp.same(node, fig)) { throw DazMcp.fail("bad_args", "An outfit cannot list the figure itself."); }
+		wardrobe.push({ given: String(args.wardrobe[i]), id: DazMcp.idOf(node), ref: DazMcp.refOf(node),
+			label: String(node.getLabel()), visible: !!node.isVisible() });
+	}
+	return {
+		figure: String(fig.getLabel()), ref: DazMcp.refOf(fig), generation: DazMcp.generation(fig),
+		snapshot: read.snapshot, animated_bones: read.animated, wardrobe: wardrobe, frame: Scene.getFrame()
+	};
+}
+
+function end(args) {
+	var out = { problems: [] };
+	var fig, snap, ids, on, i, res, node;
+	try {
+		fig = DazMcp.requireFigure(args.figure);
+		snap = checkSnapshot(args.snapshot);
+		out.pose_values = applyPose(fig, snap, false) + applyRoot(fig, snap);
+	} catch (e) {
+		out.problems.push("pose: " + (e.message || String(e)));
+	}
+	ids = [];
+	on = [];
+	for (i = 0; i < (args.wardrobe || []).length; i++) {
+		node = DazMcp.nodeById(args.wardrobe[i].id);
+		if (!node) { out.problems.push("outfit item #" + args.wardrobe[i].id + " is gone"); continue; }
+		if (node.isVisible() !== !!args.wardrobe[i].visible) {
+			node.setVisible(!!args.wardrobe[i].visible);
+			(args.wardrobe[i].visible ? on : ids).push(String(node.getLabel()));
+		}
+	}
+	out.shown_again = on;
+	out.hidden_again = ids;
+	if (args.isolated && args.isolated.length) {
+		res = setVisibility(args.isolated, true, true);
+		out.render_visible_again = res.changed;
+		if (res.missing.length) { out.problems.push("isolated nodes gone: " + res.missing.join(", ")); }
+	}
+	if (args.background) {
+		try { out.background = setBackground(args.background); } catch (e2) { out.problems.push("background: " + e2.message); }
+	}
+	if (args.created_environment) {
+		node = DazMcp.nodeById(args.created_environment);
+		if (node) { Scene.removeNode(node); }
+	}
+	if (!out.problems.length) { delete out.problems; }
+	return out;
+}
+
+function dazmcpTool(args) {
+	var fig;
+	switch (args.action) {
+	case "begin":
+		return begin(args);
+	case "pose":
+		fig = DazMcp.requireFigure(args.figure);
+		return { changed: applyPose(fig, checkSnapshot(args.snapshot), args.zero === true) + applyRoot(fig, checkSnapshot(args.snapshot)) };
+	case "place":
+		fig = DazMcp.requireFigure(args.figure);
+		return { changed: applyRoot(fig, checkSnapshot(args.snapshot)) };
+	case "outfit":
+		return { shown: setVisibility(args.show || [], true, false), hidden: setVisibility(args.hide || [], false, false) };
+	case "measure":
+		return measure(args);
+	case "camera":
+		return placeCamera(args);
+	case "transparent":
+		return transparent();
+	case "isolate":
+		return setVisibility(args.ids || [], false, true);
+	case "end":
+		return end(args);
+	default:
+		throw DazMcp.fail("bad_args", "action must be begin, pose, place, outfit, measure, camera, transparent, isolate or end.");
+	}
+}

@@ -44,8 +44,13 @@ light_create and environment_set set up the shot; render makes the final image.
 Dialogue scenes (visual novels): camera_shot frames a close-up, over the shoulder
 or two shot on a face, on one side of the line between the two speakers;
 render_shots renders a whole conversation, one image per line.
-render_animation and render_shots run as a job: render_job_status follows it
-(also from another client) and render_job_stop ends it after the current image.
+Sprites (visual novels): render_sprites renders one character in every
+combination of outfits, poses and expressions as transparent PNGs from one
+camera, so they share size and place, named "<tag> <outfit> <pose> <expression>"
+the way Ren'Py reads them; it puts the character back as it was afterwards.
+render_animation, render_shots and render_sprites run as a job: render_job_status
+follows it (also from another client) and render_job_stop ends it after the
+current image.
 Clothes from another Genesis generation: answer each Auto-Fit dialog with Accept
 (an outfit asks once per piece), then wearable_refit(figure, fix=true) rebuilds
 pieces left unconverted and repairs shoes that ended up misplaced.
@@ -70,8 +75,8 @@ render_animation(loop="cycle", video_format="webm") renders it without the
 repeated frame, cameras=[...] from several cameras, side_mask for transparency.
 If your client has no skills, read the guides with daz_guide first: daz-basics,
 then scene-building, characters, faces, furniture-poses, dialogue-scenes,
-rendering, render-culling, cross-generation-clothing, dforce-clothing,
-third-party-assets, animation and animation-loops.
+character-sprites, rendering, render-culling, cross-generation-clothing,
+dforce-clothing, third-party-assets, animation and animation-loops.
 run_script runs free DazScript (ES5 JavaScript) for anything the named tools
 do not cover; prefer the named tools when they exist.
 """
