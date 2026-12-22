@@ -122,6 +122,36 @@ def write_blender_room_fbx(path: Path) -> Path:
     return path
 
 
+def write_objects_fbx(path: Path, objects: dict[str, tuple[list[float], list[float], list[float]]],
+                      unit_cm: float) -> Path:
+    header = b"Kaydara FBX Binary  \x00\x1a\x00" + struct.pack("<I", 7400)
+    records: list[tuple] = []
+    links: list[tuple] = []
+    for i, (name, (mn, mx, translation)) in enumerate(objects.items()):
+        geometry, model = 100 + i, 200 + i
+        records.append(("Geometry", [geometry, f"{name}\x00\x01Geometry", "Mesh"],
+                        [("Vertices", [("d", box_vertices(mn, mx), True)], [])]))
+        records.append(("Model", [model, f"{name}\x00\x01Model", "Mesh"], [
+            ("Properties70", [], [_p("Lcl Translation", "Lcl Translation", *translation)])]))
+        links += [("C", ["OO", model, 0], []), ("C", ["OO", geometry, model], [])]
+    top = [
+        ("FBXHeaderExtension", [], [("FBXVersion", [7400], [])]),
+        ("GlobalSettings", [], [("Properties70", [], [
+            ("P", ["UpAxis", "int", "Integer", "", 1], []),
+            ("P", ["UnitScaleFactor", "double", "Number", "", float(unit_cm)], []),
+        ])]),
+        ("Objects", [], records),
+        ("Connections", [], links),
+    ]
+    out = header
+    for n in top:
+        out += _node(*n, offset=len(out))
+    out += b"\0" * 13 + b"\xfa\xbc\xab\x09\xd0\xc8\xd4\x66\xb1\x76\xfb\x83\x1c\xf7\x26\x7e" + b"\0" * 4
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(out)
+    return path
+
+
 def write_uber_preset(library: Path) -> Path:
     """Daz Studio's '!Iray Uber Base' shader preset, as the fake applies it to selected surfaces."""
     f = library / "Shader Presets/Iray/DAZ Uber/!Iray Uber Base.duf"

@@ -32,6 +32,11 @@ que se anota abajo cuando cambia.
 
 - En una escena nueva, reanudar `render_animation` o `render_shots` volvía a renderizar todas las imágenes: el primer render hace que Daz Studio agregue su nodo Tonemapper Options, así que los ajustes de render registrados con cada imagen ganaban un bloque de exposición y dejaban de coincidir. Ahora las dos herramientas crean ese nodo antes de leer los ajustes, así que la primera ejecución y las siguientes registran los mismos ajustes.
 
+- `render_animation` repetía cuadros en el video: los MP4, y los GIF a algunas velocidades, terminaban con el último cuadro dos veces, y un MP4 a 30 fps podía repetir otro a la mitad, un tirón visible en los loops. Ahora cada imagen renderizada se muestra exactamente una vez.
+- `import_mesh` traía los FBX guardados en metros 100 veces más pequeños cuando Daz Studio no convertía la unidad que indica el archivo, y solo avisaba por debajo de 1 cm. Ahora el tamaño importado se compara con el que describe el archivo, se corrige cuando la unidad del archivo explica la diferencia (`size_corrected` en el resultado) y se avisa en `warnings` cuando no la explica.
+- `import_mesh` con `scale` o `height` cambiaba el tamaño de cada objeto en su sitio cuando el archivo trae varios objetos separados, así que se desacomodaban. Ahora sus posiciones se escalan junto con ellos.
+- `import_mesh` con `position` ponía todos los objetos separados de un archivo en el mismo punto. Ahora el archivo se mueve completo, con su origen en `position`.
+
 ## [1.0.4] - 2026-12-09
 
 ### Corregido

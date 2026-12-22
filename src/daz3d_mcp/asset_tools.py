@@ -216,7 +216,8 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient], forg
         height: Annotated[float | None, Field(gt=0, description="Scale it uniformly to this height in cm "
                                                                 "(e.g. 180 for a person).")] = None,
         label: Annotated[str | None, Field(description="Label for the imported node.")] = None,
-        position: Annotated[Vec3 | None, Field(description="[x, y, z] cm.")] = None,
+        position: Annotated[Vec3 | None, Field(description="[x, y, z] cm. A file with several objects moves "
+                                                           "as a whole.")] = None,
         drop_to_floor: Annotated[bool, Field(description="Put its lowest point on the floor. Leave off for "
                                                          "clothing modeled around a figure.")] = False,
         room: Annotated[bool, Field(description="A room or set: drop_to_floor stands its floor (the largest "
@@ -249,8 +250,13 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient], forg
             file_scale, used, why = meshes.UNITS_CM[units], units, "given"
         fmt = p.suffix.lower().lstrip(".")
         post_scale = None
+        expected_size: list[float] | None = None
+        file_unit_cm: float | None = None
         notes: list[str] = []
         if fmt == "fbx":
+            if info.get("size_includes_transforms"):
+                expected_size = (info.get("bbox_cm") or {}).get("size")
+                file_unit_cm = (info.get("units_in_file") or {}).get("cm_per_unit")
             file_units = info.get("units_in_file") or {}
             if units != "auto" and units != file_units.get("name"):
                 post_scale = meshes.UNITS_CM[units] / (file_units.get("cm_per_unit") or 1.0)
@@ -268,7 +274,8 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient], forg
             path=p.as_posix(), format=fmt, scale_cm=obj_scale,
             up_axis=up_axis if fmt == "obj" else None, post_scale=post_scale, height=height, label=label,
             position=position, drop_to_floor=drop_to_floor, room=room or None, take=take, options=options,
-            drop_empties=not keep_empties, glass=glass_list or None))
+            drop_empties=not keep_empties, glass=glass_list or None, expected_size=expected_size,
+            file_unit_cm=file_unit_cm))
         result["units"] = used
         result["units_why"] = why
         if info:

@@ -31,6 +31,11 @@ noted below when it changes.
 
 - In a new scene, resuming `render_animation` or `render_shots` rendered every image again: the first render makes Daz Studio add its Tonemapper Options node, so the render settings recorded with each image gained an exposure block and no longer matched. Both tools now create that node before reading the settings, so the first and later runs record the same settings.
 
+- `render_animation` repeated frames in the video: MP4s, and GIFs at some frame rates, ended with the last frame twice, and a 30 fps MP4 could also repeat one in the middle, a visible hitch in loops. Each rendered image is now shown exactly once.
+- `import_mesh` brought in FBX files saved in meters 100x too small when Daz Studio did not convert the unit the file states, with a warning only below 1 cm. The imported size is now compared with the size the file describes, corrected when the file's unit explains the difference (`size_corrected` in the result) and reported in `warnings` when it does not.
+- `import_mesh` with `scale` or `height` resized each object of a file with several separate objects in place, so they drifted apart. Their positions are now scaled with them.
+- `import_mesh` with `position` put every separate object of a file on the same point. The file now moves as a whole, with its origin at `position`.
+
 ## [1.0.4] - 2026-12-09
 
 ### Fixed

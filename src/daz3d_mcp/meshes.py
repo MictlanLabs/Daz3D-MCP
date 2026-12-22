@@ -495,6 +495,7 @@ def inspect_fbx(path: Path) -> dict:
         out["bbox_cm"] = {k: _r([x * unit_cm for x in b[k]]) for k in ("min", "max", "size")}
     else:
         out["bbox_cm"] = None
+    out["size_includes_transforms"] = placed is not None
     objects = []
     for m in (s.get("models") or {}).values():
         if m["kind"] == "LimbNode":

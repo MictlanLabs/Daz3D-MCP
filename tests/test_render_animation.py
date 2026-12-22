@@ -4,8 +4,8 @@ and joining the frames into a video with ffmpeg."""
 from __future__ import annotations
 
 import json
-import shutil
 import struct
+import subprocess
 import zlib
 
 import anyio
@@ -86,23 +86,32 @@ def test_no_ffmpeg_still_keeps_the_frames(server, bridge, tmp_path, monkeypatch)
     assert res["video"] is None and "ffmpeg" in res["video_error"] and res["frames"] == 3
 
 
+def frame_hashes(clip) -> list[str]:
+    out = subprocess.run([video.find_ffmpeg(), "-v", "error", "-i", str(clip), "-f", "framemd5", "-"],
+                         capture_output=True, text=True, check=True).stdout
+    return [line.split(",")[-1].strip() for line in out.splitlines() if not line.startswith("#")]
+
+
 @pytest.mark.skipif(video.find_ffmpeg() is None, reason="ffmpeg is needed to encode a video")
+@pytest.mark.parametrize("fps", [12, 23.976, 30])
 @pytest.mark.parametrize("fmt", ["mp4", "gif"])
-def test_encode_frames_with_gaps(tmp_path, fmt):
+def test_encode_shows_every_frame_once(tmp_path, fmt, fps):
     frames = []
-    for i in (0, 2, 4, 6, 8, 10):  # numbered with gaps, as with step=2
-        p = tmp_path / f"f_{i:04d}.png"
-        png(p, w=65, h=37, shade=i * 20)  # odd size: mp4 must pad it
+    for i in (0, 2, 4, 6, 8, 10):
+        p = tmp_path / f"it's_{i:04d}.png"
+        png(p, w=65, h=37, shade=i * 20)
         frames.append(p)
-    out = video.encode(video.find_ffmpeg(), frames, tmp_path / f"clip.{fmt}", fps=12, fmt=fmt)
-    assert out.is_file() and out.stat().st_size > 100
+    out = video.encode(video.find_ffmpeg(), frames, tmp_path / f"clip.{fmt}", fps=fps, fmt=fmt)
     assert not (tmp_path / "clip-frames.txt").exists()
-    probe = shutil.which("ffprobe")
-    if probe and fmt == "mp4":
-        import subprocess
-        n = subprocess.run([probe, "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
-                            "stream=nb_read_frames", "-of", "csv=p=0", str(out)], capture_output=True, text=True)
-        assert int(n.stdout.strip()) == 6
+    hashes = frame_hashes(out)
+    assert len(hashes) == 6 and len(set(hashes)) == 6
+
+
+@pytest.mark.skipif(video.find_ffmpeg() is None, reason="ffmpeg is needed to encode a video")
+def test_encode_a_single_frame(tmp_path):
+    png(tmp_path / "a.png")
+    out = video.encode(video.find_ffmpeg(), [tmp_path / "a.png"], tmp_path / "clip.mp4", fps=30)
+    assert len(frame_hashes(out)) == 1
 
 
 def test_render_one_frame(server, bridge, tmp_path):
