@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: MCP server and DazScript (Python ${{ matrix.python }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up uv (setup-uv v10.4.0)
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install ffmpeg
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install the fake Daz dependencies
+        run: npm ci --prefix tests/fake_daz
+      - name: Run tests
+        run: uv run --locked --group dev pytest -q -rs
+
+  bridge:
+    name: Bridge plugin (Qt side, SDK stub)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up uv (setup-uv v10.4.0)
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+      - name: Install Qt 6
+        run: sudo apt-get update && sudo apt-get install -y qt6-base-dev qt6-declarative-dev cmake g++
+      - name: Build the SDK stub and host
+        run: cmake -S bridge/tests/sdk_stub -B build/stub && cmake --build build/stub
+      - name: Build the bridge against the stub
+        run: cmake -S bridge -B build/bridge -DDAZ_SDK_DIR="$PWD/bridge/tests/sdk_stub" && cmake --build build/bridge
+      - name: Test the bridge over HTTP
+        env:
+          DAZMCP_BRIDGE_HOST: ${{ github.workspace }}/build/stub/bridge_host
+          DAZMCP_BRIDGE_MODULE: ${{ github.workspace }}/build/bridge/libdazmcp_bridge.so
+        run: uv run --locked --group dev pytest -q tests/test_bridge_plugin.py

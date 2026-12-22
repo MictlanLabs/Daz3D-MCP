@@ -1455,6 +1455,7 @@ function parseFbx(file) {
 		pos = r.next;
 	}
 	var unit = 1, verts = [], mats = [], bones = [], empties = [], meshModel = null;
+	var geometries = {}, meshModels = [], parentOf = {};
 	function p70(o) {
 		var out = {};
 		o.children.forEach(function (c) {
@@ -1464,6 +1465,9 @@ function parseFbx(file) {
 		return out;
 	}
 	nodes.forEach(function (n) {
+		if (n.name === "Connections") {
+			n.children.forEach(function (c) { if (c.props[0] === "OO") { parentOf[c.props[1]] = c.props[2]; } });
+		}
 		if (n.name === "GlobalSettings") {
 			n.children.forEach(function (c) {
 				if (c.name !== "Properties70") { return; }
@@ -1474,10 +1478,13 @@ function parseFbx(file) {
 			n.children.forEach(function (o) {
 				var nm = String(o.props[1] || "").split("\u0000")[0];
 				if (o.name === "Geometry") {
-					o.children.forEach(function (c) { if (c.name === "Vertices") { verts = verts.concat(c.props[0]); } });
+					o.children.forEach(function (c) { if (c.name === "Vertices") { verts = verts.concat(c.props[0]); geometries[o.props[0]] = c.props[0]; } });
 				} else if (o.name === "Material") { mats.push(nm); }
 				else if (o.name === "Model" && o.props[2] === "LimbNode") { bones.push(nm); }
-				else if (o.name === "Model" && o.props[2] === "Mesh" && !meshModel) { meshModel = p70(o); }
+				else if (o.name === "Model" && o.props[2] === "Mesh") {
+					meshModels.push({ id: o.props[0], name: nm, p70: p70(o) });
+					meshModel = meshModel || p70(o);
+				}
 				else if (o.name === "Model") { empties.push(nm); }
 			});
 		}
@@ -1485,9 +1492,9 @@ function parseFbx(file) {
 	// Like Daz: the mesh model's Lcl Scaling and Lcl Rotation (X, then Y, then Z)
 	// place the vertices. The fake bakes them into the box, the real Daz keeps
 	// them on the node.
-	var S = (meshModel && meshModel["Lcl Scaling"]) || [1, 1, 1];
-	var Rd = (meshModel && meshModel["Lcl Rotation"]) || [0, 0, 0];
-	function turn(v) {
+	var importedUnit = process.env.DAZMCP_FAKE_FBX_UNIT === "ignored" ? 1
+		: process.env.DAZMCP_FAKE_FBX_UNIT === "twice" ? unit * unit : unit;
+	function turn(v, Rd) {
 		var r = v.slice(), k, a, c, s2, t;
 		for (k = 0; k < 3; k++) {
 			a = Rd[k] * Math.PI / 180; c = Math.cos(a); s2 = Math.sin(a);
@@ -1498,14 +1505,28 @@ function parseFbx(file) {
 		}
 		return r;
 	}
-	var mn = null, mx = null;
-	for (var i = 0; i + 2 < verts.length; i += 3) {
-		var v = turn([verts[i] * S[0], verts[i + 1] * S[1], verts[i + 2] * S[2]]);
-		v = [v[0] * unit, v[1] * unit, v[2] * unit];
-		if (!mn) { mn = v.slice(); mx = v.slice(); }
-		for (var j = 0; j < 3; j++) { mn[j] = Math.min(mn[j], v[j]); mx[j] = Math.max(mx[j], v[j]); }
+	function boxOf(points, model) {
+		var S = (model && model["Lcl Scaling"]) || [1, 1, 1], Rd = (model && model["Lcl Rotation"]) || [0, 0, 0];
+		var mn = null, mx = null;
+		for (var i = 0; i + 2 < points.length; i += 3) {
+			var v = turn([points[i] * S[0], points[i + 1] * S[1], points[i + 2] * S[2]], Rd);
+			v = [v[0] * importedUnit, v[1] * importedUnit, v[2] * importedUnit];
+			if (!mn) { mn = v.slice(); mx = v.slice(); }
+			for (var j = 0; j < 3; j++) { mn[j] = Math.min(mn[j], v[j]); mx[j] = Math.max(mx[j], v[j]); }
+		}
+		return [mn, mx];
 	}
-	return { bbox: [mn, mx], materials: mats.length ? mats : ["default"], bones: bones, empties: empties, pbr: true };
+	var parts = [];
+	meshModels.forEach(function (m) {
+		Object.keys(geometries).forEach(function (g) {
+			if (parentOf[g] !== m.id) { return; }
+			parts.push({ name: m.name, bbox: boxOf(geometries[g], m.p70),
+				position: (m.p70["Lcl Translation"] || [0, 0, 0]).map(function (t) { return t * importedUnit; }) });
+		});
+	});
+	var first = parts[0] || { bbox: boxOf(verts, meshModel), position: [0, 0, 0] };
+	return { bbox: first.bbox, position: first.position, others: parts.slice(1), materials: mats.length ? mats : ["default"],
+		bones: bones, empties: empties, pbr: true };
 }
 
 function makeImporter(cls, ext) {
@@ -1533,7 +1554,7 @@ function makeImporter(cls, ext) {
 			var label = uniqueLabel(path.basename(file).replace(/\.[^.]+$/, ""));
 			var d = {
 				class: mesh.bones.length ? "DzFigure" : "DzNode", label: label, name: label.replace(/\W/g, "_"),
-				geometry: true, bbox_local: mesh.bbox, position: [0, 0, 0], rotation: [0, 0, 0],
+				geometry: true, bbox_local: mesh.bbox, position: mesh.position || [0, 0, 0], rotation: [0, 0, 0],
 				mesh_boxes: mesh.boxes && mesh.boxes.length > 1 ? mesh.boxes : undefined,
 				imported_from: file,
 				// the FBX importer gives the PBR shader, which has no refraction
@@ -1546,6 +1567,10 @@ function makeImporter(cls, ext) {
 			};
 			var node = new Node(d);
 			Scene.addNode(node);
+			(mesh.others || []).forEach(function (o) {
+				Scene.addNode(new Node({ class: "DzNode", label: uniqueLabel(o.name), name: o.name, geometry: true,
+					bbox_local: o.bbox, position: o.position, rotation: [0, 0, 0], materials: d.materials }));
+			});
 			(mesh.empties || []).forEach(function (e) {
 				Scene.addNode(new Node({ class: "DzNode", label: uniqueLabel(e), name: e, position: [0, 0, 0], rotation: [0, 0, 0] }));
 			});

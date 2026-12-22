@@ -44,16 +44,8 @@ def find_ffmpeg(configured: str | None = None) -> str | None:
     return None
 
 
-def _concat_list(frames: list[Path], fps: float, list_path: Path) -> None:
-    # The concat demuxer takes any file names (frames need not be numbered
-    # 0, 1, 2...), each shown for 1/fps seconds. The last file is listed twice
-    # so ffmpeg keeps its duration.
-    step = 1.0 / fps
-    lines = []
-    for f in frames:
-        lines.append("file '" + f.as_posix().replace("'", "'\\''") + "'")
-        lines.append(f"duration {step:.6f}")
-    lines.append("file '" + frames[-1].as_posix().replace("'", "'\\''") + "'")
+def _concat_list(frames: list[Path], list_path: Path) -> None:
+    lines = ["file '" + f.as_posix().replace("'", "'\\''") + "'" for f in frames]
     list_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -65,8 +57,9 @@ def encode(ffmpeg: str, frames: list[Path], out: Path, fps: float, fmt: str = "m
     if not frames:
         raise VideoError("No frames to encode.")
     list_path = out.with_name(out.stem + "-frames.txt")
-    _concat_list(frames, fps, list_path)
-    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path)]
+    _concat_list(frames, list_path)
+    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-r", f"{fps:g}",
+           "-f", "concat", "-safe", "0", "-i", str(list_path)]
     if fmt == "mp4":
         # yuv420p plays everywhere (Windows, macOS, browsers); it needs even sizes.
         cmd += ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-r", f"{fps:g}", "-c:v", "libx264",

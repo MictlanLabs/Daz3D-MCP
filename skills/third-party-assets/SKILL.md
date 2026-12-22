@@ -78,6 +78,10 @@ viewport_capture()
   `bbox_raw`. Blender keeps the object's unapplied scale and rotation, and
   its meters-to-cm factor, on the object instead of the vertices, so the raw
   vertices of a room can look like "4 m in meters" while Daz makes it 114 m.
+- `import_mesh` compares the size Daz made with the size the FBX describes.
+  `size_corrected` means Daz ignored the file's unit and the tool already
+  fixed it: do not pass `scale` for that. A warning that the two sizes differ
+  means the unit does not explain it: check against something of known size.
 - If `mesh_inspect` or `import_mesh` gives `suggested_scale` (the size is not
   believable for a room, prop or person), import with `scale=` that value.
   Check the result against something of known size: a bed top is about 50 cm,

@@ -230,10 +230,66 @@ function sizeFix(longest) {
 	return s;
 }
 
+var SIZE_TOLERANCE = 1.5;
+
+function closeTo(ratio, factor) {
+	var r = ratio / factor;
+	return r <= SIZE_TOLERANCE && r >= 1 / SIZE_TOLERANCE;
+}
+
+function longestSide(size) { return Math.max(size[0], size[1], size[2]); }
+
+function positionControls(node) { return [node.getXPosControl(), node.getYPosControl(), node.getZPosControl()]; }
+
+function moveRoots(roots, offset) {
+	var i, k, controls;
+	for (i = 0; i < roots.length; i++) {
+		controls = positionControls(roots[i]);
+		for (k = 0; k < controls.length; k++) { controls[k].setValue(controls[k].getValue() + offset[k]); }
+	}
+}
+
+function scaleRoots(roots, factor) {
+	var i, k, controls, s;
+	for (i = 0; i < roots.length; i++) {
+		s = roots[i].getScaleControl();
+		s.setValue(s.getValue() * factor);
+		controls = positionControls(roots[i]);
+		for (k = 0; k < controls.length; k++) { controls[k].setValue(controls[k].getValue() * factor); }
+	}
+}
+
+function measuredSide(roots) {
+	var nodes = meshNodes(roots), solid = [], i, box;
+	for (i = 0; i < nodes.length; i++) { if (nodes[i].getObject()) { solid.push(nodes[i]); } }
+	box = solid.length ? DazMcp.bboxOf(solid) : null;
+	return box ? longestSide([box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]]) : 0;
+}
+
+function matchFileSize(roots, expectedSize, unitCm, warnings) {
+	var expected = longestSide(expectedSize);
+	var actual = measuredSide(roots);
+	var ratio, factor;
+	if (!(expected > 0) || !(actual > 0)) { return null; }
+	ratio = expected / actual;
+	if (closeTo(ratio, 1)) { return null; }
+	if (unitCm > 0 && closeTo(ratio, unitCm)) { factor = unitCm; }
+	else if (unitCm > 0 && closeTo(ratio, 1 / unitCm)) { factor = 1 / unitCm; }
+	else {
+		warnings.push("The file describes a model " + DazMcp.round(expected, 1) + " cm across, but Daz Studio made it " +
+			DazMcp.round(actual, 3) + " cm. Check its size against something known, and import it again with scale=" +
+			DazMcp.round(ratio, 4) + " if the file is right.");
+		return null;
+	}
+	scaleRoots(roots, factor);
+	return { factor: DazMcp.round(factor, 6), was_cm: DazMcp.round(actual, 3), now_cm: DazMcp.round(actual * factor, 1),
+		why: "Daz Studio did not convert the unit the file states (" + unitCm + " cm), so the size was corrected." };
+}
+
 function dazmcpTool(args) {
 	var path = args.path;
 	var format = DazMcp.lower(args.format || String(path).replace(/^.*\./, ""));
-	var importer, settings, before, err, added, roots, root, i, key, box, warnings, f, p, s, h;
+	var importer, settings, before, err, added, roots, root, i, key, box, warnings, p, h;
 	if (!path) { throw DazMcp.fail("bad_args", "path is required."); }
 	if (!DazMcp.fileExists(path)) { throw DazMcp.fail("not_found", "File not found: " + path); }
 	if (!IMPORTERS[format]) { throw DazMcp.fail("bad_args", "Daz Studio imports .obj and .fbx files, not ." + format + "."); }
@@ -314,28 +370,21 @@ function dazmcpTool(args) {
 
 	warnings = [];
 	var glass = args.glass && args.glass.length ? applyGlass(meshNodes(roots), args.glass, warnings) : [];
-	if (args.post_scale && args.post_scale !== 1) {
-		for (i = 0; i < roots.length; i++) {
-			s = roots[i].getScaleControl();
-			s.setValue(s.getValue() * args.post_scale);
-		}
-	}
+	var sizeFixed = args.expected_size ? matchFileSize(roots, args.expected_size, args.file_unit_cm, warnings) : null;
+	if (args.post_scale && args.post_scale !== 1) { scaleRoots(roots, args.post_scale); }
 	if (args.height) {
 		box = DazMcp.bboxOf(roots);
 		h = box ? box.max[1] - box.min[1] : 0;
 		if (h > 0) {
-			f = args.height / h;
-			for (i = 0; i < roots.length; i++) {
-				s = roots[i].getScaleControl();
-				s.setValue(s.getValue() * f);
-			}
+			scaleRoots(roots, args.height / h);
 		} else {
 			warnings.push("The mesh has no height, so height was ignored.");
 		}
 	}
 	var pos = DazMcp.checkVec(args.position, "position");
 	if (pos) {
-		for (i = 0; i < roots.length; i++) { DazMcp.setTransform(roots[i], pos, null, null); }
+		if (roots.length === 1) { DazMcp.setTransform(root, pos, null, null); }
+		else { moveRoots(roots, pos); }
 	}
 	var floorInfo = null;
 	if (args.drop_to_floor === true) {
@@ -401,6 +450,7 @@ function dazmcpTool(args) {
 		warnings: warnings
 	};
 	if (fix !== 1 && info) { out.suggested_scale = fix; }
+	if (sizeFixed) { out.size_corrected = sizeFixed; }
 	if (dropped.length) { out.removed_empty_nodes = dropped; }
 	if (floorInfo) { out.floor = floorInfo; }
 	if (glass.length) { out.glass_surfaces = glass; }
