@@ -20,6 +20,7 @@ that `pose_bones` sets.
 - Once a value has keys, changing it with `pose_bones`, `node_set` or
   `morph_set` at another frame also makes a key there.
 - Clothing and hair fitted to a figure follow it: animate the figure only.
+  Loose dForce clothing moves only once simulated (`dforce-clothing`).
 - Figures face +Z, their left is +X, Y is up, distances are cm.
 
 ## Keyframes
