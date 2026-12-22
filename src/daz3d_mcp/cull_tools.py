@@ -162,6 +162,21 @@ class Culler:
         self._write(dict(record, nodes=[e for e in record["nodes"] if str(e.get("id")) in kept]))
 
     @asynccontextmanager
+    async def lifted(self) -> AsyncIterator[str | dict | None]:
+        if not self.active():
+            yield None
+            return
+        lifted, record = await self.lift_for_save()
+        if record is None:
+            yield {k: lifted[k] for k in ("skipped", "orphaned", "note") if k in lifted}
+            return
+        try:
+            yield (f"{len(record['nodes'])} nodes hidden from the render by render_cull were saved visible, and are "
+                   "hidden again now.")
+        finally:
+            await self.reapply(record)
+
+    @asynccontextmanager
     async def during(self, enabled: bool, args: dict) -> AsyncIterator[dict | None]:
         if not enabled:
             yield None

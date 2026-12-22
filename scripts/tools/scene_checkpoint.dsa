@@ -1,0 +1,35 @@
+function dazmcpTool(args) {
+	var file = String(Scene.getFilename() || "");
+	var held, problem, unsaved;
+	if (!args.out_path || !args.hold_path) { throw DazMcp.fail("bad_args", "out_path and hold_path are required."); }
+	if (!file) { throw DazMcp.fail("never_saved", "The scene has never been saved."); }
+	if (DazMcp.fileExists(args.hold_path)) {
+		throw DazMcp.fail("checkpoint_interrupted", "An earlier restore point of " + file + " did not finish.",
+			{ file: file, hold: args.hold_path });
+	}
+	if (!new DzDir(new DzFileInfo(file).path()).exists()) {
+		throw DazMcp.fail("not_found", "The folder of the scene does not exist: " + file);
+	}
+
+	held = DazMcp.fileExists(file);
+	if (held && !DazMcp.renameFile(file, args.hold_path)) {
+		throw DazMcp.fail("checkpoint_failed", "Could not set " + file +
+			" aside; another program may be using it. Nothing was changed.", { file: file });
+	}
+	problem = DazMcp.saveProblem(file);
+	if (DazMcp.fileExists(file) && !DazMcp.moveFile(file, args.out_path)) {
+		problem = problem || "it could not be moved to " + args.out_path;
+		DazMcp.removeFile(file);
+	}
+	if (held && !DazMcp.renameFile(args.hold_path, file)) {
+		DazMcp.markUnsaved();
+		throw DazMcp.fail("checkpoint_interrupted", "The saved version of the scene could not be put back as " +
+			file + "; it is complete in " + args.hold_path + ".", { file: file, hold: args.hold_path });
+	}
+	unsaved = DazMcp.markUnsaved();
+	if (problem) {
+		throw DazMcp.fail("checkpoint_failed", "Daz Studio could not write the restore point (" + problem +
+			"). The scene and its file were not changed.", { file: file });
+	}
+	return { scene: file, path: args.out_path, modified: unsaved, node_count: Scene.getNumNodes() };
+}

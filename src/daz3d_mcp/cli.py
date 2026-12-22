@@ -368,6 +368,26 @@ def cmd_jobs(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_checkpoints(args: argparse.Namespace) -> int:
+    from daz3d_mcp.checkpoints import CheckpointStore, scene_key, summary
+
+    store = CheckpointStore()
+    if args.delete:
+        gone = [i for i in args.delete if store.delete(i)]
+        missing = [i for i in args.delete if i not in gone]
+        _show({"deleted": gone, "not_found": missing}, args.json,
+              [f"Deleted {i}" for i in gone] + [f"No restore point {i}" for i in missing])
+        return 1 if missing else 0
+    wanted = scene_key(str(Path(args.scene).expanduser().absolute())) if args.scene else None
+    found = [cp for cp in store.all() if wanted is None or scene_key(cp.scene) == wanted]
+    lines = [f"{cp.id}  {summary(cp)['size_mb']:>8} MB  {cp.reason:<16} {cp.scene or '(never saved)'}"
+             + (f"  {cp.label}" if cp.label else "") for cp in found[:args.top]] or ["No restore points yet."]
+    lines.append(f"Folder: {store.folder}")
+    _show({"checkpoints": [{**summary(cp), "file": store.file(cp.id).as_posix()} for cp in found[:args.top]],
+           "total": len(found), "folder": store.folder.as_posix()}, args.json, lines)
+    return 0
+
+
 # ------------------------------------------------------------------ serve --
 def cmd_serve(args: argparse.Namespace) -> int:
     global _SERVING
@@ -416,6 +436,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Stop this job (or the running one).")
     j.add_argument("--top", type=int, default=10)
     j.add_argument("--json", action="store_true")
+
+    k = sub.add_parser("checkpoints", help="List the scene restore points, or delete some.")
+    k.add_argument("--scene", metavar="FILE", help="Only the ones of this .duf file.")
+    k.add_argument("--delete", action="append", metavar="ID", help="Delete this restore point (repeatable).")
+    k.add_argument("--top", type=int, default=20)
+    k.add_argument("--json", action="store_true")
     return p
 
 
@@ -431,5 +457,6 @@ def main(argv: list[str] | None = None) -> None:
         "catalog": cmd_catalog,
         "usage": cmd_usage,
         "jobs": cmd_jobs,
+        "checkpoints": cmd_checkpoints,
     }
     sys.exit(handlers[args.command](args))

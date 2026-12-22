@@ -5,8 +5,9 @@ import hashlib
 import json
 import re
 import time
+import zlib
 from pathlib import Path
-from typing import TypeAlias
+from typing import IO, TypeAlias
 
 MANIFEST_NAME = "render-manifest.json"
 MANIFEST_VERSION = 1
@@ -15,6 +16,8 @@ PNG_END = b"IEND\xaeB`\x82"
 JPEG_START = b"\xff\xd8"
 JPEG_END = b"\xff\xd9"
 TAIL_BYTES = 64
+GZIP_MAGIC = b"\x1f\x8b"
+CHUNK_BYTES = 1 << 20
 VOLATILE_HEAD_BYTES = 4096
 VOLATILE_FIELDS = re.compile(rb'"(?:modified|revision)"\s*:\s*"[^"]*"')
 SETTINGS_NOISE = ("not_found", "dialogs")
@@ -66,20 +69,34 @@ def fingerprint(value: object) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
+def _scene_sha1(fh: IO[bytes]) -> str:
+    h = hashlib.sha1(VOLATILE_FIELDS.sub(b"", fh.read(VOLATILE_HEAD_BYTES)))
+    for chunk in iter(lambda: fh.read(CHUNK_BYTES), b""):
+        h.update(chunk)
+    return h.hexdigest()
+
+
+def scene_content_sha1(path: Path) -> str:
+    with open(path, "rb") as fh:
+        packed = fh.read(len(GZIP_MAGIC)) == GZIP_MAGIC
+        fh.seek(0)
+        if not packed:
+            return _scene_sha1(fh)
+        with gzip.GzipFile(fileobj=fh) as unpacked:
+            return _scene_sha1(unpacked)
+
+
 def scene_revision(filename: str | None) -> dict[str, str | None]:
     if not filename:
         return {"file": None, "content": None}
     try:
-        data = Path(filename).read_bytes()
+        try:
+            return {"file": filename, "content": scene_content_sha1(Path(filename))}
+        except (EOFError, gzip.BadGzipFile, zlib.error):
+            with open(filename, "rb") as fh:
+                return {"file": filename, "content": _scene_sha1(fh)}
     except OSError:
         return {"file": filename, "content": None}
-    if data[:2] == b"\x1f\x8b":
-        try:
-            data = gzip.decompress(data)
-        except (OSError, EOFError):
-            pass
-    data = VOLATILE_FIELDS.sub(b"", data[:VOLATILE_HEAD_BYTES]) + data[VOLATILE_HEAD_BYTES:]
-    return {"file": filename, "content": hashlib.sha1(data).hexdigest()}
 
 
 def settings_key(settings: object) -> object:

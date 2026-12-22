@@ -8,6 +8,9 @@ from daz3d_mcp.transport import DazError, Transport, make_transport
 
 ERROR_HINTS = {
     "unsaved_changes": "Ask the user whether to save first (scene_save) or pass discard_changes=true.",
+    "checkpoint_failed": "Check the free disk space and try again; scene_new and scene_open take checkpoint=false to "
+                         "go on without a restore point.",
+    "checkpoint_interrupted": "scene_checkpoint(action=\"list\") puts the files of an interrupted restore point back.",
     "not_found": "Check the path or label; scene_info lists what is in the scene.",
     "script_error": "Read the message and line; DazScript is ES5-style JavaScript.",
     "ambiguous": "Several nodes match: pass the ref (#id) or the path (Figure/Item) of the one you mean; "

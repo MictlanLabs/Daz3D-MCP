@@ -14,7 +14,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, ContentBlock, ToolAnnotations
 from pydantic import Field
 
-from daz3d_mcp import __version__, anim_tools, asset_tools, cull_tools, jobs, scene_tools, usage
+from daz3d_mcp import __version__, anim_tools, asset_tools, checkpoint_tools, cull_tools, jobs, scene_tools, usage
 from daz3d_mcp.client import DazClient
 from daz3d_mcp.errors import DazToolError, error_result, find_daz_error
 from daz3d_mcp.paths import config_dir
@@ -28,7 +28,9 @@ viewport_capture to look at it. Units are centimeters and Y is up.
 Every node argument takes a label, a ref from scene_info (#id, kept through
 renames for this Daz session and scene) or a path such as Figure/Item. When two
 nodes share a label the call fails with ambiguous and lists both: pass a ref.
-Never discard unsaved work without asking the user.
+Never discard unsaved work without asking the user. scene_checkpoint keeps a
+restore point of the open scene before a risky change and scene_restore brings
+one back; saves, discards, scripts and renders also keep them automatically.
 If a call fails with dialog_open, Daz Studio stopped on a pop-up dialog: read
 its text and buttons and answer it with daz_dialog; the call then finishes.
 To build scenes: content_search finds installed figures, clothing, hair, poses
@@ -123,6 +125,7 @@ def create_server(client: DazClient | None = None) -> FastMCP:
     job_store = jobs.JobStore()
     culler = cull_tools.register(mcp, call, job_store)
     jobs.register(mcp, job_store)
+    keeper = checkpoint_tools.register(mcp, call, culler, lambda: get_client().settings, job_store)
 
     # ------------------------------------------------------------ session --
     @mcp.tool(annotations=READ_ONLY)
@@ -218,50 +221,58 @@ def create_server(client: DazClient | None = None) -> FastMCP:
     @mcp.tool(annotations=DESTRUCTIVE)
     async def scene_new(
         discard_changes: Annotated[bool, Field(description="Allow clearing a scene with unsaved changes.")] = False,
+        checkpoint: Annotated[bool, Field(description="Keep the discarded changes as a restore point.")] = True,
     ) -> dict:
         """Clears the scene. Fails on unsaved changes unless discard_changes is true; ask the user first."""
         job_store.ensure_idle("scene_new")
-        result = await call("scene_new", {"discard_changes": discard_changes})
+        keep = discard_changes and checkpoint and get_client().settings.auto_checkpoints
+        result, kept = await keeper.replace_scene("scene_new", "scene_new", {"discard_changes": discard_changes}, keep)
         culler.forget()
-        return result
+        return await keeper.with_discarded(result, kept)
 
     @mcp.tool(annotations=DESTRUCTIVE)
     async def scene_open(
         path: Annotated[str, Field(description="Absolute path to a .duf scene file.")],
         merge: Annotated[bool, Field(description="Add to the current scene instead of replacing it.")] = False,
         discard_changes: Annotated[bool, Field(description="Allow replacing a scene with unsaved changes.")] = False,
+        checkpoint: Annotated[bool, Field(description="Keep the discarded changes as a restore point.")] = True,
     ) -> dict:
-        """Opens a Daz scene (.duf), or merges it into the current one."""
+        """Opens a Daz scene (.duf), or merges it into the current one. newer_checkpoint in the result means a
+        restore point has work that was never saved to that file."""
         job_store.ensure_idle("scene_open")
-        result = await call("scene_open", {"path": _daz_path(path), "merge": merge,
-                                           "discard_changes": discard_changes})
-        if not merge:
-            culler.forget()
-        return result
+        file = _daz_path(path)
+        await keeper.settle()
+        keep = discard_changes and not merge and checkpoint and get_client().settings.auto_checkpoints
+        result, kept = await keeper.replace_scene(
+            "scene_open", "scene_open", {"path": file, "merge": merge, "discard_changes": discard_changes}, keep)
+        if merge:
+            return result
+        culler.forget()
+        unsaved = keeper.unsaved_after_save(file) if kept is None else None
+        if unsaved:
+            result["newer_checkpoint"] = unsaved
+        return await keeper.with_discarded(result, kept)
 
     @mcp.tool(annotations=CHANGES_SCENE)
     async def scene_save(
         path: Annotated[str | None, Field(description="Absolute .duf path. Omit to save over the current file.")] = None,
         overwrite: Annotated[bool, Field(description="Allow replacing another existing file.")] = False,
+        checkpoint: Annotated[bool, Field(description="Keep the version this save replaces as a restore "
+                                                      "point.")] = True,
     ) -> dict:
         """Saves the scene as a .duf file. Nodes render_cull took out of the render are put back
         for the save, so the file never keeps them switched off."""
         args: dict = {"overwrite": overwrite}
         if path:
             args["path"] = _daz_path(path)
-        if not culler.active():
-            return await call("scene_save", args)
-        lifted, record = await culler.lift_for_save()
-        if record is None:
+        kept = await keeper.before_save(args.get("path"), overwrite,
+                                        checkpoint and get_client().settings.auto_checkpoints)
+        async with culler.lifted() as culled:
             result = await call("scene_save", args)
-            result["render_cull"] = {k: lifted[k] for k in ("skipped", "orphaned", "note") if k in lifted}
-            return result
-        try:
-            result = await call("scene_save", args)
-        finally:
-            await culler.reapply(record)
-        result["render_cull"] = (f"{len(record['nodes'])} nodes hidden from the render by render_cull were "
-                                 "saved visible, and are hidden again now.")
+        if culled:
+            result["render_cull"] = culled
+        if kept:
+            result["checkpoint"] = kept
         return result
 
     # ---------------------------------------------------------- see it ----
@@ -300,11 +311,15 @@ def create_server(client: DazClient | None = None) -> FastMCP:
         client = get_client()
         if not client.settings.allow_run_script:
             raise ToolError("run_script is disabled in ~/.daz3d-mcp/settings.json (allow_run_script).")
+        kept = await keeper.before_risky("run_script")
         try:
             result, log = await anyio.to_thread.run_sync(lambda: client.run_code(code, args or {}))
         except DazError as exc:
             raise DazToolError(exc) from exc
-        return {"result": result, "log": log}
+        out = {"result": result, "log": log}
+        if kept:
+            out["checkpoint"] = kept
+        return out
 
     # ---------------------------------------------------------- guides ----
     @mcp.tool(annotations=READ_ONLY)
@@ -320,7 +335,7 @@ def create_server(client: DazClient | None = None) -> FastMCP:
             raise ToolError(f"No guide named {topic!r}. Call daz_guide without a topic to list them.")
         return skill.body
 
-    forget_index = scene_tools.register(mcp, call, get_client, culler, job_store)
+    forget_index = scene_tools.register(mcp, call, get_client, culler, job_store, keeper)
     asset_tools.register(mcp, call, get_client, forget_index)
     anim_tools.register(mcp, call, get_client)
 
