@@ -61,8 +61,8 @@ from several cameras into a subfolder each. Loops (`loop="cycle"` or
   about 10 minutes.
 - **Test first:** a few frames spread over the range (`step=10`, small size,
   `max_time=10`) to check light, framing and motion. Then the final render.
-- **Jobs:** `render_animation` and `render_shots` run as a job (`job_id` in
-  the progress and the result). `render_job_status` shows it from any client;
+- **Jobs:** `render_animation`, `render_shots` and `render_sprites` run as a
+  job (`job_id` in the progress and the result). `render_job_status` shows it from any client;
   `render_job_stop` ends it after the frame or shot in progress, and the same
   call with the same `out_dir` resumes. While it runs, tools that would move
   its camera or replace its scene fail with `render_job_running`: wait, or ask
@@ -79,6 +79,12 @@ from several cameras into a subfolder each. Loops (`loop="cycle"` or
 - The video plays at the timeline fps divided by `step` (`fps` to change it).
   It returns a few frames as images and the folder and video paths: tell the
   user where they are.
+
+## Sprites with a transparent background
+
+`render_sprites` renders a character in many outfits, poses and expressions as
+PNGs with a transparent background, all from one camera so they share size and
+place, named the way Ren'Py reads them. See `character-sprites`.
 
 ## Fixing common problems
 

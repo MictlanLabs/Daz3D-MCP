@@ -283,9 +283,9 @@ def register(mcp: FastMCP, store: JobStore) -> None:
                                                         "list recent jobs.")] = None,
         limit: Annotated[int, Field(ge=1, le=50, description="Jobs to list without job_id.")] = 10,
     ) -> dict:
-        """Reports render_animation and render_shots jobs, also ones started by another agent or client:
-        status (running, stopping, stopped, done, failed, cancelled, abandoned), images done of the total,
-        the frame or beat in progress and the output folder."""
+        """Reports render_animation, render_shots and render_sprites jobs, also ones started by another agent
+        or client: status (running, stopping, stopped, done, failed, cancelled, abandoned), images done of the
+        total, the frame, beat or sprite in progress and the output folder."""
         if job_id:
             job = store.read(job_id)
             if job is None:
@@ -299,7 +299,7 @@ def register(mcp: FastMCP, store: JobStore) -> None:
     def render_job_stop(
         job_id: Annotated[str | None, Field(description="Job to stop; omit for the one running now.")] = None,
     ) -> dict:
-        """Asks a running render_animation or render_shots job to stop once the frame or shot in progress is
-        finished (an Iray render already running is not cut short). Works from any client. The images made
-        so far stay, and calling the same tool with the same out_dir resumes."""
+        """Asks a running render_animation, render_shots or render_sprites job to stop once the image in
+        progress is finished (an Iray render already running is not cut short). Works from any client. The
+        images made so far stay, and calling the same tool with the same out_dir resumes."""
         return store.request_stop(job_id)

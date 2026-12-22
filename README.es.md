@@ -8,9 +8,10 @@ Permite que agentes de IA (Claude Code, Codex, Cursor, Antigravity, Gemini CLI,
 Claude Desktop, VS Code y cualquier cliente MCP) controlen **Daz Studio**:
 abrir y guardar escenas, buscar el contenido instalado, crear personajes
 (forma, ropa, pelo, poses), preparar cámaras, luces y materiales, renderizar con
-Iray, instalar contenido de otras tiendas, importar modelos OBJ y FBX, animar
-figuras (keyframes, presets, FBX de Mixamo y BVH de captura de movimiento) y
-ejecutar DazScript.
+Iray, instalar contenido de otras tiendas, importar modelos OBJ y FBX, dejar
+caer la ropa con dForce, animar figuras (keyframes, presets, FBX de Mixamo y BVH
+de captura de movimiento) en loops sin cortes, renderizar lotes de sprites de
+personajes con fondo transparente para novelas visuales y ejecutar DazScript.
 
 > Proyecto open source independiente. No está afiliado ni respaldado por Daz 3D.
 > [Read in English](https://github.com/MictlanLabs/Daz3D-MCP/blob/main/README.md)
@@ -61,6 +62,14 @@ entera, una imagen por línea, para novelas visuales, cómics y storyboards.
 
 ![Cinco planos de una conversación entre dos personajes en un saloon del oeste: plano a dos, sobre el hombro, primer plano, primerísimo primer plano y plano de reacción](https://raw.githubusercontent.com/MictlanLabs/Daz3D-MCP/main/docs/images/dialogue-shots.jpg)
 
+### Sprites de personajes
+
+`render_sprites` renderiza a un personaje en cada combinación de ropa, poses y
+expresiones como PNG con fondo transparente, todos desde una misma cámara, así
+que los sprites comparten tamaño y lugar y no saltan cuando el juego los cambia.
+Los archivos llevan el nombre como los lee Ren'Py (`alex casual standing
+smile.png` es la imagen `alex casual standing smile`).
+
 ### Animación
 
 `anim_keys_set`, los presets de animación y la importación de FBX de Mixamo o
@@ -81,8 +90,8 @@ como una novela visual de Ren'Py.
   GPUs NVIDIA, y solo si la escena cabe en la memoria de la tarjeta. Con
   gráficos AMD o Intel, Iray usa la CPU: es muy lento, no tiene el denoiser con
   IA, y las escenas grandes pueden quedarse sin memoria y congelar Daz Studio.
-  Solo `render`, `render_shots` y `render_animation` necesitan la GPU; todo lo
-  demás funciona con cualquier tarjeta.
+  Solo `render`, `render_shots`, `render_animation` y `render_sprites`
+  necesitan la GPU; todo lo demás funciona con cualquier tarjeta.
 - **[Daz Studio 6](https://www.daz3d.com/get_studio)** (gratis), instalado en su
   carpeta predeterminada. Daz Studio 4.24 aún no está soportado.
 - **[uv](https://docs.astral.sh/uv/getting-started/installation/)**, que ejecuta
@@ -270,13 +279,14 @@ configuración, el token y el índice de contenido.
 | `render_settings` | Tamaño de imagen y límites de Iray |
 | `render` | Renderiza a un archivo y devuelve la imagen |
 | `render_shots` | Renderiza una conversación como serie de planos (caras, miradas y cámara por línea) para novelas visuales |
+| `render_sprites` | Renderiza los sprites de un personaje en un solo lote: cada ropa x pose x expresión como PNG transparente desde una cámara encuadrada para todas las poses (cuerpo entero o cortado en las rodillas, los muslos, la cintura o el pecho), con nombre `<tag> <ropa> <pose> <expresión>.png` para Ren'Py; deja fuera lo demás que se ve y luego devuelve al personaje, el fondo y la ropa como estaban; se reanuda |
 | `render_cull` | Deja fuera del render lo que la cámara no ve (fuera de cuadro, detrás de ella, ropa bajo otra ropa) y conserva lo que aún afecta a la luz; `cull=true` en `render`, `render_shots` y `render_animation` lo hace por plano |
 | `render_animation` | Renderiza cada cuadro de la animación y los une en un WebM (VP9, para Ren'Py), MP4 o GIF; `cameras` renderiza los mismos cuadros desde varias cámaras, `loop="cycle"` omite el cuadro que repite el inicio (y rechaza un loop cuyos extremos no coinciden), `loop="pingpong"` lo reproduce hacia adelante y hacia atrás, `side_mask` conserva la transparencia para Ren'Py; un render detenido sigue donde se quedó y rehace los cuadros vacíos, cortados o desactualizados |
-| `render_job_status` / `render_job_stop` | Sigue un trabajo de `render_animation` o `render_shots`, también desde otro agente, y lo detiene al terminar la imagen en curso |
+| `render_job_status` / `render_job_stop` | Sigue un trabajo de `render_animation`, `render_shots` o `render_sprites`, también desde otro agente, y lo detiene al terminar la imagen en curso |
 | `run_script` | Ejecuta DazScript para todo lo demás (se puede desactivar) |
 | `daz_guide` | Devuelve las skills como texto para agentes sin soporte de skills |
 
-Skills: `daz-basics`, `scene-building`, `characters`, `faces`, `furniture-poses`, `dialogue-scenes`, `rendering`, `render-culling`, `cross-generation-clothing`, `dforce-clothing`, `third-party-assets`, `animation`, `animation-loops`.
+Skills: `daz-basics`, `scene-building`, `characters`, `faces`, `furniture-poses`, `dialogue-scenes`, `character-sprites`, `rendering`, `render-culling`, `cross-generation-clothing`, `dforce-clothing`, `third-party-assets`, `animation`, `animation-loops`.
 
 Pruébalo: *"Abre ~/Documents/escena.duf en Daz, describe la escena y muéstrame una captura."*
 O: *"Monta una escena con dos personajes Genesis 9, vestidos y posados,
@@ -286,6 +296,9 @@ O: *"Instala ~/Downloads/chaqueta.zip, viste a Ana con ella, luego importa
 O: *"Haz que Ana camine cuatro pasos hacia la cámara y luego pon en Leo
 ~/Downloads/Dancing.fbx de Mixamo desde el frame 60."*
 O: *"Acuesta a Ana en la cama y deja que su vestido caiga sobre ella con dForce."*
+O: *"Haz los sprites de Ana para mi juego de Ren'Py: ropa casual y de trabajo,
+de pie y con los brazos cruzados, con caras neutral, sonriente, triste y enojada,
+de cuerpo entero, en game/images/ana."*
 
 Nodos: una etiqueta sirve mientras sea única. Si dos nodos la comparten (dos
 figuras con la misma camisa), la llamada falla con `ambiguous` y lista cada nodo
@@ -293,21 +306,21 @@ con su referencia, ruta, padre y figura; pasa la referencia (`#12`) o la ruta
 (`Andrea/Shirt`). Una referencia sigue al nodo aunque se renombre, hasta que se
 reemplace la escena o se cierre Daz Studio.
 
-Renders largos: `render_animation` y `render_shots` corren como un trabajo con
+Renders largos: `render_animation`, `render_shots` y `render_sprites` corren como un trabajo con
 identificador (en los mensajes de progreso y en el resultado), guardado en
 `~/.daz3d-mcp/jobs/`. Mientras corre, las llamadas que moverían su cámara o
 reemplazarían su escena (`scene_open`, `scene_new`, `scene_checkpoint`,
 `scene_restore`, `render`, `render_settings`, `camera_shot`, `render_cull`)
 fallan con `render_job_running`. `render_job_stop`, o `daz3d-mcp jobs --stop`, lo termina
-al acabar el cuadro o plano en curso; un render de Iray ya iniciado no se corta.
+al acabar el cuadro, plano o sprite en curso; un render de Iray ya iniciado no se corta.
 
 Puntos de restauración: copias completas del archivo de una escena (no del
 contenido que usa) guardadas en `~/.daz3d-mcp/checkpoints/`. Además de los que
 se hacen con `scene_checkpoint`, `scene_save` conserva la versión que reemplaza,
 `scene_new` y `scene_open` conservan los cambios que descartan
-(`checkpoint=false` lo omite), y `run_script`, `render`, `render_animation` y
-`render_shots` conservan antes los cambios sin guardar, como mucho una vez cada
-10 minutos por escena. Una escena que nunca se guardó no tiene un archivo al que
+(`checkpoint=false` lo omite), y `run_script`, `render`, `render_animation`,
+`render_shots` y `render_sprites` conservan antes los cambios sin guardar, como
+mucho una vez cada 10 minutos por escena. Una escena que nunca se guardó no tiene un archivo al que
 volver: guárdala una vez para tenerlos. De cada escena quedan los últimos 20
 automáticos y los últimos 20 hechos a mano. Si Daz Studio se cierra de golpe,
 abre la escena de nuevo: `newer_checkpoint` en el resultado señala el trabajo

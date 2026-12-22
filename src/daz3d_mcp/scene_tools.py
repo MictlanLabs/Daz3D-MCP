@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field
 
 from daz3d_mcp.client import DazClient
 from daz3d_mcp.content import KINDS, ContentIndex, thumbnail_of
-from daz3d_mcp import checkpoint_tools, cull_tools, jobs, loop_tools, refit, render_outputs, video
+from daz3d_mcp import checkpoint_tools, cull_tools, jobs, loop_tools, refit, render_outputs, sprite_tools, video
+from daz3d_mcp.face_specs import Expression, FaceSpec
 from daz3d_mcp.paths import config_dir
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -31,20 +32,12 @@ Color = Annotated[list[float] | str, Field(description="[r, g, b] from 0 to 1, o
 Target = Annotated[str | Vec3, Field(description="A node label (aims at its center) or [x, y, z] in cm.")]
 ContentKind = Literal[tuple(KINDS)]  # type: ignore[valid-type]
 
-Expression = Literal["neutral", "smile", "big_smile", "smirk", "sad", "angry", "surprised", "afraid", "disgusted",
-                     "pain", "wink", "eyes_closed", "mouth_open", "kiss"]
 ShotType = Literal["extreme_close_up", "close_up", "medium_close_up", "medium", "over_the_shoulder", "two_shot"]
 
 PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 MAX_ANIMATION_PREVIEWS = 12
 
 Call = Callable[..., Awaitable[Any]]
-
-
-class FaceSpec(BaseModel):
-    expression: Expression | None = None
-    strength: Annotated[float, Field(ge=0, le=1.5)] = 1
-    values: Annotated[dict[str, float] | None, Field(description="Extra face dials {label or name: value}.")] = None
 
 
 class GazeSpec(BaseModel):
@@ -1375,5 +1368,17 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                     content.append(Image(data=p.read_bytes(), format="png" if suffix == ".png" else "jpeg"))
             content.append(json.dumps(result, ensure_ascii=False))
             return content
+
+    async def resolve_pose(path: str) -> str:
+        idx = await index()
+        resolved = idx.resolve(path)
+        if resolved is None:
+            raise ToolError(f"Pose preset not found: {path}. content_search(kind=\"pose\") finds them.")
+        kind = await anyio.to_thread.run_sync(lambda: idx.kind_for(resolved))
+        if kind != "pose":
+            raise ToolError(f"{path} is a {kind} file, not a pose preset.")
+        return resolved.as_posix()
+
+    sprite_tools.register(mcp, call, get_client, resolve_pose, checkpoints, job_store)
 
     return forget

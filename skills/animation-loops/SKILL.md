@@ -107,7 +107,8 @@ Movies loop by default in a `Movie` displayable.
 
 ## Transparent loops (sprites)
 
-Ren'Py movies have no alpha channel. For a character loop over a background
+Still sprites (one PNG per expression, pose and outfit) are made by
+`render_sprites` (see `character-sprites`). Ren'Py movies have no alpha channel. For a character loop over a background
 drawn by the game, render PNG frames with a transparent background
 (`environment_set(draw_dome=false)`, no backdrop and no floor or set behind
 the figure; the dome can still light it), then

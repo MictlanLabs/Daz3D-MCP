@@ -160,6 +160,7 @@ function defaultRenderProps() {
 		"Environment Map": { type: "image", value: null, mappable: true, map: null },
 		"Dome Rotation": { type: "float", value: 0, min: -360, max: 360 },
 		"Draw Dome": { type: "bool", value: true },
+		"Draw Ground": { type: "bool", value: true },
 		// Tone mapper, as in Daz Studio 6: Iray renders with the shutter, f-stop and
 		// ISO; "Exposure Value" only follows them in the Render Settings pane.
 		"Exposure Value": { type: "float", value: 13, min: -100, max: 100 },
@@ -1160,8 +1161,20 @@ function renderSummary(cam) {
 				});
 			});
 		}
+		var pose = {};
+		n.boneNodes().forEach(function (b) {
+			var r = b.d.rotation || [0, 0, 0];
+			if (r.some(function (v) { return v; })) { pose[b.d.name] = r.slice(); }
+		});
+		var face = {};
+		(d.morphs || []).forEach(function (m) {
+			if (m.value && String(m.group || "").indexOf("/Pose Controls/Head") === 0) { face[m.label] = m.value; }
+		});
 		return {
 			label: d.label, wearing: wearing, posed_bones: posed,
+			showing: state.nodes.filter(function (o) { return o.fitted_to === d.id && o.visible !== false; })
+				.map(function (o) { return o.label; }),
+			pose: pose, face: face, position: valuesOf(d, "position", [0, 0, 0]),
 			morphs_in_use: (d.morphs || []).filter(function (m) { return m.value; }).length,
 			corners_in_frame: corners
 		};
@@ -1178,8 +1191,12 @@ var renderMgr = {
 		if (!hasTonemapper()) { Scene.addNode(new DzTonemapperNode()); }
 		var emptyFrame = process.env.DAZMCP_FAKE_EMPTY_RENDER_FRAME;
 		var empty = emptyFrame !== undefined && String(Scene.getFrame()) === emptyFrame;
-		fs.writeFileSync(state.render.filename, empty ? Buffer.alloc(0) : PNG);
+		var dome = !!state.renderProps["Draw Dome"].value;
+		fs.writeFileSync(state.render.filename, empty ? Buffer.alloc(0) : (dome ? OPAQUE_PNG : PNG));
 		state.renders.push({
+			draw_dome: dome,
+			draw_ground: state.renderProps["Draw Ground"] ? !!state.renderProps["Draw Ground"].value : null,
+			hidden: state.nodes.filter(function (n) { return n.visible === false; }).map(function (n) { return n.label; }),
 			file: state.render.filename,
 			camera: cam ? cam.getLabel() : null,
 			frame: Scene.getFrame(),
@@ -1516,6 +1533,9 @@ function layeredTexture(name) {
 // 1x1 transparent PNG.
 var PNG = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+	"base64");
+var OPAQUE_PNG = Buffer.from(
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOIiooCAAIgAQ/kH0CsAAAAAElFTkSuQmCC",
 	"base64");
 
 var viewport3d = {
