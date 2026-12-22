@@ -913,9 +913,18 @@ global.Scene = {
 		saveState();
 		return 0;
 	},
+	markChanged: process.env.DAZMCP_FAKE_NO_MARK_CHANGED ? undefined : function () { changed(); },
 	saveScene: function (file) {
-		fs.writeFileSync(file, JSON.stringify({ nodes: state.nodes, endFrame: state.endFrame, animRange: state.animRange,
-			timeStep: state.timeStep }));
+		var data = JSON.stringify({ nodes: state.nodes, endFrame: state.endFrame, animRange: state.animRange,
+			timeStep: state.timeStep });
+		if (process.env.DAZMCP_FAKE_CRASH === "before_save") { process.kill(process.pid, "SIGKILL"); }
+		if (process.env.DAZMCP_FAKE_CRASH === "during_save" || process.env.DAZMCP_FAKE_SAVE_ERROR) {
+			fs.writeFileSync(file, data.slice(0, data.length / 2));
+			if (process.env.DAZMCP_FAKE_SAVE_ERROR) { return 9; }
+			process.kill(process.pid, "SIGKILL");
+		}
+		fs.writeFileSync(file, data);
+		if (process.env.DAZMCP_FAKE_CRASH === "after_save") { process.kill(process.pid, "SIGKILL"); }
 		state.filename = file;
 		state.modified = false;
 		saveState();
@@ -1330,7 +1339,10 @@ global.DzFileInfo = function (p) {
 	this.exists = function () { return fs.existsSync(p); };
 	this.path = function () { return path.dirname(p); };
 };
-global.DzDir = function (p) { this.exists = function () { return fs.existsSync(p); }; };
+global.DzDir = function (p) {
+	this.exists = function () { return fs.existsSync(p); };
+	this.remove = function (name) { try { fs.unlinkSync(path.join(p, name)); return true; } catch (e) { return false; } };
+};
 global.getErrorMessage = function (code) { return "error " + code; };
 
 global.DzFile = function (p) {
@@ -1338,7 +1350,18 @@ global.DzFile = function (p) {
 	this.open = function () { buf = ""; return true; };
 	this.write = function (s) { buf += s; return s.length; };
 	this.close = function () { fs.writeFileSync(p, buf); };
-	this.rename = function (n) { fs.renameSync(p, n); p = n; return true; };
+	this.rename = function (n) {
+		if (fs.existsSync(n) || !fs.existsSync(p)) { return false; }
+		if (process.env.DAZMCP_FAKE_LOCKED && path.basename(p) === process.env.DAZMCP_FAKE_LOCKED) { return false; }
+		if (process.env.DAZMCP_FAKE_TWO_DRIVES && path.dirname(p) !== path.dirname(n)) { return false; }
+		fs.renameSync(p, n);
+		p = n;
+		return true;
+	};
+	this.copy = function (n) {
+		if (fs.existsSync(n)) { return false; }
+		try { fs.copyFileSync(p, n); return true; } catch (e) { return false; }
+	};
 	this.remove = function () { try { fs.unlinkSync(p); return true; } catch (e) { return false; } };
 };
 global.DzFile.WriteOnly = 2;

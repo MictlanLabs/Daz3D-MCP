@@ -23,7 +23,8 @@ If `daz_status` fails, tell the user to open Daz Studio and run
 
 - Never throw away the user's work. `scene_new` and `scene_open` refuse when
   the scene has unsaved changes; ask the user whether to save first
-  (`scene_save`) before passing `discard_changes=true`.
+  (`scene_save`) before passing `discard_changes=true`. The discarded changes
+  are kept as a restore point (`checkpoint` in the result): tell the user.
 - `scene_save` without a path overwrites the current file. Saving to a new
   path is safer when you are unsure; it never overwrites another file unless
   you pass `overwrite=true`.
@@ -41,6 +42,33 @@ If `daz_status` fails, tell the user to open Daz Studio and run
   that overwrites or discards their work. `daz_dialog()` with no button lists
   open dialogs. Without the plugin (no-plugin mode) dialogs are invisible: if
   a call times out, ask the user to look at the Daz Studio window.
+
+## Restore points
+
+A restore point is a full copy of the scene, unsaved changes included, that can
+be brought back. Making one does not change the scene, its file or its unsaved
+state.
+
+- **Make one** with `scene_checkpoint(label="before the new outfit")` before a
+  change that is hard to undo: deleting several nodes, converting or replacing
+  clothing, importing a mesh, a long `run_script`.
+- **Automatic ones:** `scene_save` keeps the version it replaces; `scene_new`
+  and `scene_open` keep what they discard; `run_script` and the render tools
+  keep unsaved changes first, at most once every 10 minutes per scene.
+- A scene that was never saved cannot have them (`never_saved`): ask the user
+  for a name and save it early with `scene_save(path=...)`.
+- **Go back** with `scene_checkpoint(action="list")` and
+  `scene_restore(checkpoint="cp-...")`. It replaces the scene's file and the
+  open scene, so ask the user first; pass `path` to restore to a new file and
+  leave the original alone. The result's `undo` has the restore points to
+  reverse it.
+- **After Daz Studio closed unexpectedly:** open the scene again. If the result
+  has `newer_checkpoint`, there is work that was never saved to that file:
+  tell the user when it is from and offer to restore it.
+- `checkpoint: {skipped: ...}` in a result means no restore point was made; say
+  so before going on with something risky.
+- Do not open or edit files in `~/.daz3d-mcp/checkpoints/` by hand, and do not
+  save scenes there.
 
 ## How a scene is organized
 

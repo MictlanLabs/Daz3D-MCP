@@ -23,6 +23,8 @@ floor is Y = 0. Work in small steps and look at the result with
    and `environment_set`.
 7. **Check** with `figure_info`, `scene_info` and a capture, then **render**
    (see the `rendering` skill) and **save** with `scene_save` to a new path.
+   In a long build, save once after step 3: from then on the scene can have
+   restore points (`scene_checkpoint`, see `daz-basics`).
 
 ## Finding content
 

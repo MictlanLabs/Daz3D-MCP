@@ -101,6 +101,62 @@ DazMcp.fileExists = function (path) {
 	return info.exists();
 };
 
+DazMcp.renameFile = function (from, to) {
+	if (DazMcp.fileExists(to)) { return false; }
+	try { new DzFile(from).rename(to); } catch (e) { DazMcp.log("rename: " + e); }
+	return DazMcp.fileExists(to) && !DazMcp.fileExists(from);
+};
+
+DazMcp.removeFile = function (path) {
+	var name = String(path).replace(/^.*[\/\\]/, "");
+	try { new DzDir(new DzFileInfo(path).path()).remove(name); } catch (e) { DazMcp.log("remove: " + e); }
+	return !DazMcp.fileExists(path);
+};
+
+DazMcp.moveFile = function (from, to) {
+	var copied = false;
+	if (DazMcp.renameFile(from, to)) { return true; }
+	if (!DazMcp.fileExists(from)) { return false; }
+	DazMcp.removeFile(to);
+	try { copied = new DzFile(from).copy(to) === true; } catch (e) { DazMcp.log("copy: " + e); }
+	if (!copied || !DazMcp.fileExists(to)) {
+		DazMcp.removeFile(to);
+		return false;
+	}
+	return DazMcp.removeFile(from);
+};
+
+DazMcp.saveProblem = function (path) {
+	var err;
+	try { err = Scene.saveScene(path); } catch (e) { return String(e); }
+	if (err !== undefined && err !== null && err !== 0) { return String(getErrorMessage(err)); }
+	return DazMcp.fileExists(path) ? null : "no file was written";
+};
+
+DazMcp.markUnsaved = function () {
+	var camera;
+	try { Scene.markChanged(); } catch (e) { DazMcp.log("markChanged: " + e); }
+	if (!Scene.needsSave()) {
+		try {
+			camera = new DzBasicCamera();
+			Scene.addNode(camera);
+			Scene.removeNode(camera);
+		} catch (e2) { DazMcp.log("mark as changed: " + e2); }
+	}
+	return Scene.needsSave() === true;
+};
+
+DazMcp.keepUnsaved = function (path) {
+	var problem;
+	if (!path || !Scene.needsSave()) { return; }
+	problem = DazMcp.saveProblem(path);
+	if (problem) {
+		throw DazMcp.fail("checkpoint_failed",
+			"Could not keep the unsaved changes as a restore point (" + problem + "), so the scene was left as it is.",
+			{ path: path });
+	}
+};
+
 // Short, stable type name for a scene node.
 DazMcp.nodeType = function (node) {
 	var inh = DazMcp.inherits;

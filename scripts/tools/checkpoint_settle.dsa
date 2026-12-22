@@ -1,0 +1,19 @@
+function dazmcpTool(args) {
+	var items = args.items || [];
+	var out = [];
+	var i, item, state;
+	for (i = 0; i < items.length; i++) {
+		item = items[i];
+		state = "clear";
+		if (DazMcp.fileExists(item.hold)) {
+			if (!DazMcp.fileExists(item.file)) {
+				state = DazMcp.renameFile(item.hold, item.file) ? "put_back" : "stuck";
+			} else {
+				DazMcp.removeFile(item.aside_path);
+				state = DazMcp.moveFile(item.hold, item.aside_path) ? "set_aside" : "stuck";
+			}
+		}
+		out.push({ file: item.file, state: state });
+	}
+	return { items: out };
+}

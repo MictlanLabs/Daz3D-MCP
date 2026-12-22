@@ -8,6 +8,7 @@ function dazmcpTool(args) {
 			"The current scene has unsaved changes. Save it first or pass discard_changes=true.",
 			{ filename: Scene.getFilename() || null });
 	}
+	DazMcp.keepUnsaved(args.checkpoint_path);
 	Scene.clear();
 	return { cleared: true };
 }

@@ -217,9 +217,11 @@ settings, token and content index.
 | `daz_status` | Checks the connection; Daz version and open scene |
 | `daz_dialog` | Sees and answers pop-up dialogs Daz stops on (overwrite?, replace?); needs plugin 0.2+ |
 | `scene_info` | Figures, clothing, props, cameras and lights with position, rotation, size; each node has a ref (`#id`) and a path (`Figure/Item`) that every tool accepts in place of a label |
-| `scene_new` | Clears the scene (refuses to lose unsaved work unless told) |
-| `scene_open` | Opens or merges a `.duf` scene |
-| `scene_save` | Saves as `.duf` (never overwrites another file unless told) |
+| `scene_new` | Clears the scene (refuses to lose unsaved work unless told, and then keeps it as a restore point) |
+| `scene_open` | Opens or merges a `.duf` scene; says when a restore point has work that was never saved to it |
+| `scene_save` | Saves as `.duf` (never overwrites another file unless told) and keeps the version it replaces as a restore point |
+| `scene_checkpoint` | Keeps a restore point of the open scene, unsaved changes included, without touching the scene or its file; lists the ones there are |
+| `scene_restore` | Brings a restore point back to the scene's file or to another path; the restore itself can be undone |
 | `viewport_capture` | Returns a PNG of the viewport, optionally from a camera or frame |
 | `content_libraries` | Lists the content libraries and how many files the index holds |
 | `content_search` | Finds installed figures, characters, clothing, hair, poses, materials, props, lights |
@@ -286,10 +288,25 @@ replaced or Daz Studio closes.
 Long renders: `render_animation` and `render_shots` run as a job with an id
 (in the progress messages and the result), kept in `~/.daz3d-mcp/jobs/`. While
 it runs, other calls that would move its camera or replace its scene
-(`scene_open`, `scene_new`, `render`, `render_settings`, `camera_shot`,
-`render_cull`) fail with `render_job_running`. `render_job_stop`, or
+(`scene_open`, `scene_new`, `scene_checkpoint`, `scene_restore`, `render`,
+`render_settings`, `camera_shot`, `render_cull`) fail with `render_job_running`. `render_job_stop`, or
 `daz3d-mcp jobs --stop`, ends it after the frame or shot in progress; an Iray
 render already running is not cut short.
+
+Restore points: full copies of a scene file (not of the content it uses) kept in
+`~/.daz3d-mcp/checkpoints/`. Besides the ones made with `scene_checkpoint`,
+`scene_save` keeps the version it replaces, `scene_new` and `scene_open` keep
+the changes they discard (`checkpoint=false` skips it), and `run_script`,
+`render`, `render_animation` and `render_shots` keep unsaved changes first, at
+most once every 10 minutes per scene. A scene that was never saved has no file
+to go back to: save it once to have them. For each scene the last 20 automatic
+ones and the last 20 made by hand stay. If Daz Studio closes unexpectedly, open
+the scene again: `newer_checkpoint` in the result points to the work that was
+not saved. While one is being made, the saved file waits next to its place as
+`<scene>.duf.dazmcp-hold`; if Daz Studio closes right then, the next
+`scene_open`, `scene_save` or `scene_checkpoint` puts it back.
+`daz3d-mcp checkpoints` lists them without Daz Studio, and `--delete ID` deletes
+one.
 
 Content search runs in the MCP server on an index of the library files
 (`~/.daz3d-mcp/content-index.json`, rebuilt every 24 hours or with
@@ -313,6 +330,10 @@ Content search runs in the MCP server on an index of the library files
 | `install_library` | `~/Documents/DAZ 3D/Third Party Library` | Where `package_install` puts packages |
 | `max_package_gb` | `20` | Largest package (unpacked) `package_install` accepts |
 | `record_usage` | `true` | Write each tool call (name, argument names, seconds, error code; never values) to `~/.daz3d-mcp/usage/` for `daz3d-mcp usage` |
+| `auto_checkpoints` | `true` | Keep restore points automatically when saving, discarding changes, running scripts and rendering (also `DAZ3D_MCP_AUTO_CHECKPOINTS=0`) |
+| `checkpoint_minutes` | `10` | Before scripts and renders, minutes to wait before keeping the unsaved changes of the same scene again |
+| `keep_checkpoints` | `20` | Restore points kept for each scene: this many automatic ones and this many made by hand |
+| `max_checkpoints_gb` | `10` | Above this total the oldest automatic restore points are deleted; the newest of each scene and the ones made by hand stay |
 | `dialog_rules` | `[]` | Answers to Daz dialogs given in advance, e.g. `[{"match": "outside the limits", "button": "Turn Limits Off"}]` (plugin 0.2+) |
 | `rotation_convention` | measured | How Daz turns bones; the first `anim_import` measures it and caches it in `~/.daz3d-mcp/animation.json` |
 
@@ -330,6 +351,7 @@ uv run --group dev pytest            # Python + DazScript tests (Node.js runs th
 npm install --prefix tests/fake_daz  # once, for the ES5 syntax checks
 uv run daz3d-mcp catalog             # size of the tool catalog agents receive
 uv run daz3d-mcp usage --days 7      # calls, errors, retries and run_script use recorded by the server
+uv run daz3d-mcp checkpoints         # restore points of the scenes
 ```
 
 Building the bridge: see [bridge/README.md](https://github.com/MictlanLabs/Daz3D-MCP/blob/main/bridge/README.md).

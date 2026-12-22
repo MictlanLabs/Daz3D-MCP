@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from daz3d_mcp.client import DazClient
 from daz3d_mcp.content import KINDS, ContentIndex, thumbnail_of
-from daz3d_mcp import cull_tools, jobs, refit, render_outputs, video
+from daz3d_mcp import checkpoint_tools, cull_tools, jobs, refit, render_outputs, video
 from daz3d_mcp.paths import config_dir
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -95,11 +95,13 @@ def _clean(**kwargs) -> dict:
 
 def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
              culler: cull_tools.Culler | None = None,
-             job_store: jobs.JobStore | None = None) -> Callable[[], None]:
+             job_store: jobs.JobStore | None = None,
+             keeper: checkpoint_tools.Keeper | None = None) -> Callable[[], None]:
     """Adds the tools; returns a function that forgets the cached libraries and index."""
     state: dict[str, Any] = {"libraries": None, "index": None, "wearables": []}
     culls = culler or cull_tools.Culler(call)
     job_store = job_store or jobs.JobStore()
+    checkpoints = keeper or checkpoint_tools.Keeper(call, culls, lambda: get_client().settings, job_store)
 
     def forget() -> None:
         state["libraries"] = None
@@ -802,6 +804,7 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
         captures = config_dir() / "captures"
         captures.mkdir(parents=True, exist_ok=True)
         preview = captures / f"render-preview-{int(time.time() * 1000)}.png"
+        kept = await checkpoints.before_risky("render")
         if cull and (width or height):  # the framing the cull tests depends on the aspect ratio
             await call("render_settings", _clean(width=width, height=height))
         frames = [frame] if frame is not None else None
@@ -813,6 +816,8 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                                 timeout=settings.render_timeout)
         if culled:
             result["cull"] = cull_tools.summary(culled)
+        if kept:
+            result["checkpoint"] = kept
         content: list = []
         shown = Path(result["preview"]) if result.get("preview") else Path(result["path"])
         if shown.is_file() and shown.stat().st_size <= PREVIEW_MAX_BYTES:
@@ -881,6 +886,7 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                 raise ToolError(f"{len(taken)} frames already exist in {folder}. Pass resume=true to keep "
                                 "them, or another out_dir.")
 
+        kept = await checkpoints.before_risky("render_animation")
         with job_store.running("render_animation", folder, len(frames), {"out_dir": folder.as_posix()}) as job:
             used = await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
                                                         max_time=max_time, quality=quality, ensure_tonemapper=True))
@@ -970,6 +976,8 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
             }
             if culled:
                 result["cull"] = cull_tools.summary(culled)
+            if kept:
+                result["checkpoint"] = kept
             if stopped:
                 result["stopped"] = True
                 result["remaining"] = len(todo) - rendered
@@ -1058,6 +1066,7 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
                 raise ToolError(f"{len(taken)} images already exist in {folder} ({taken[0]}...). Pass "
                                 "resume=true to keep them, or another out_dir.")
 
+        kept = await checkpoints.before_risky("render_shots")
         with job_store.running("render_shots", folder, len(wanted), {"out_dir": folder.as_posix()}) as job:
             used = await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
                                                         max_time=max_time, quality=quality, ensure_tonemapper=True))
@@ -1197,6 +1206,8 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
             }
             if warnings:
                 result["warnings"] = warnings
+            if kept:
+                result["checkpoint"] = kept
             if stopped:
                 result["stopped"] = True
                 result["remaining"] = remaining

@@ -44,6 +44,10 @@ class Settings:
     # Example: [{"match": "outside the limits", "button": "Turn Limits Off"}]
     dialog_rules: list = field(default_factory=list)
     record_usage: bool = True
+    auto_checkpoints: bool = True
+    checkpoint_minutes: float = 10.0
+    keep_checkpoints: int = 20
+    max_checkpoints_gb: float = 10.0
     extra: dict = field(default_factory=dict)
 
     @property
@@ -91,6 +95,11 @@ def load_settings() -> Settings:
         settings.record_usage = True
     elif usage in _FALSE:
         settings.record_usage = False
+    checkpoints = os.environ.get("DAZ3D_MCP_AUTO_CHECKPOINTS", "").strip().lower()
+    if checkpoints in _TRUE:
+        settings.auto_checkpoints = True
+    elif checkpoints in _FALSE:
+        settings.auto_checkpoints = False
     if os.environ.get("DAZ3D_MCP_TIMEOUT"):
         settings.timeout = float(os.environ["DAZ3D_MCP_TIMEOUT"])
     return settings

@@ -21,6 +21,7 @@ function dazmcpTool(args) {
 			{ filename: Scene.getFilename() || null });
 	}
 	if (!merge) {
+		DazMcp.keepUnsaved(args.checkpoint_path);
 		// Clearing first avoids the "save changes?" dialog, which would block Daz.
 		Scene.clear();
 	}
