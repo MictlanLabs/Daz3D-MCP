@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 import re
 import time
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Awaitable, Callable, Literal
 
@@ -17,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from daz3d_mcp.client import DazClient
 from daz3d_mcp.content import KINDS, ContentIndex, thumbnail_of
-from daz3d_mcp import checkpoint_tools, cull_tools, jobs, refit, render_outputs, video
+from daz3d_mcp import checkpoint_tools, cull_tools, jobs, loop_tools, refit, render_outputs, video
 from daz3d_mcp.paths import config_dir
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -34,6 +36,7 @@ Expression = Literal["neutral", "smile", "big_smile", "smirk", "sad", "angry", "
 ShotType = Literal["extreme_close_up", "close_up", "medium_close_up", "medium", "over_the_shoulder", "two_shot"]
 
 PREVIEW_MAX_BYTES = 8 * 1024 * 1024
+MAX_ANIMATION_PREVIEWS = 12
 
 Call = Callable[..., Awaitable[Any]]
 
@@ -70,6 +73,59 @@ class Beat(BaseModel):
                     Field(description="{figure: target or {target, head}}; \"camera\" looks into the lens. "
                                       "Figures not named keep where they looked.")] = None
     line: Annotated[str | None, Field(description="Dialogue for this beat; only written to shots.json.")] = None
+
+
+@dataclass
+class CameraWork:
+    camera: str | None
+    folder: Path
+    files: dict[int, Path]
+    signature: str
+    outputs: render_outputs.RenderManifest
+    todo: list[int]
+    states: dict[int, str]
+    camera_used: str | None = None
+    rendered: int = 0
+    previews: dict[int, Path] = field(default_factory=dict)
+    cull: dict[str, object] | None = None
+
+    def __post_init__(self) -> None:
+        self.camera_used = self.camera_used or self.camera
+
+
+def animation_frames(start: int, end: int, step: int, loop: str) -> list[int]:
+    if loop != "cycle":
+        frames = list(range(start, end + 1, step))
+    else:
+        if (end - start) % step:
+            raise ToolError(f"With loop=\"cycle\", end_frame - start_frame ({end - start}) must be a multiple of "
+                            f"step ({step}), so the frame after the last one is start_frame again; use a step "
+                            f"that divides {end - start}.")
+        frames = list(range(start, end, step))
+        if len(frames) < 2:
+            raise ToolError("loop=\"cycle\" needs at least two frames before end_frame.")
+    if loop == "pingpong" and len(frames) < 3:
+        raise ToolError("loop=\"pingpong\" needs at least three frames.")
+    return frames
+
+
+def loop_sequence(frames: list[int], loop: str) -> list[int]:
+    return frames + frames[-2:0:-1] if loop == "pingpong" else list(frames)
+
+
+def camera_folders(cameras: list[str]) -> list[str]:
+    out: list[str] = []
+    used: set[str] = set()
+    for cam in cameras:
+        base = re.sub(r"[^A-Za-z0-9_.-]+", "_", cam).strip("._") or "camera"
+        candidate = base
+        n = 2
+        while candidate.lower() in used:
+            candidate = f"{base}-{n}"
+            n += 1
+        used.add(candidate.lower())
+        out.append(candidate)
+    return out
 
 
 def _abs(path: str) -> str:
@@ -827,10 +883,35 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
         content.append(json.dumps(result))
         return content
 
-    @mcp.tool(annotations=CHANGES_SCENE, structured_output=False)
+    async def require_cameras(cameras: list[str]) -> None:
+        info = await call("scene_info", {"max_nodes": 100000, "include_hidden": True})
+        found: set[str] = set()
+        labels: list[str] = []
+        for node in info.get("nodes") or []:
+            if isinstance(node, dict) and node.get("type") == "camera":
+                labels.append(str(node.get("label")))
+                found.update(str(node.get(k)).lower() for k in ("label", "ref", "path") if node.get(k))
+        missing = [c for c in cameras if c.lower() not in found]
+        if missing:
+            raise ToolError(f"No camera {', '.join(missing)} in the scene. Cameras: {', '.join(labels) or 'none'}.")
+
+    @mcp.tool(annotations=CHANGES_SCENE, structured_output=False, description=(
+        "Renders the whole animation (or a frame range) with Iray, one image per frame, and joins them into a "
+        "video: WebM (VP9, what Ren'Py plays), MP4 or GIF. Waits until it is done. cameras renders the same "
+        "animation from each camera in turn, each in its own subfolder with its own video. loop=\"cycle\" leaves "
+        "out end_frame because it repeats start_frame (close the loop first with anim_loop_close; it refuses a "
+        "range whose ends do not match); loop=\"pingpong\" plays the frames forward and then back, a loop "
+        "without closing it. side_mask (WebM) puts the transparency of frames rendered without a background in "
+        "a right half, for Ren'Py's Movie(side_mask=True). It takes about frames x cameras x max_time: render a "
+        "short range or a few frames (step) first, and ask the user before a long render."))
     async def render_animation(
         ctx: Context,
         camera: Annotated[str | None, Field(description="Camera label; default is the active one.")] = None,
+        cameras: Annotated[list[str] | None, Field(min_length=1, max_length=12,
+                                                   description="Render the same frames from each of these "
+                                                               "cameras, one after the other, into "
+                                                               "<out_dir>/<camera>/ with a video each. Use "
+                                                               "instead of camera.")] = None,
         start_frame: Annotated[int | None, Field(ge=0, description="Default: start of the timeline range.")] = None,
         end_frame: Annotated[int | None, Field(ge=0, description="Default: end of the timeline range.")] = None,
         step: Annotated[int, Field(ge=1, le=100, description="Render every n-th frame (2 = half the frames).")] = 1,
@@ -845,25 +926,42 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
         name: Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$",
                                    description="File name start: <name>_0000.png ...")] = "frame",
         image_format: Literal["png", "jpg"] = "png",
-        video_format: Annotated[Literal["mp4", "gif", "none"], Field(description="Also join the frames into "
-                                                                                 "a video (needs ffmpeg; Daz "
-                                                                                 "Studio ships one).")] = "mp4",
+        video_format: Annotated[Literal["webm", "mp4", "gif", "none"],
+                                Field(description="Also join the frames into a video (needs ffmpeg; Daz Studio "
+                                                  "ships one). webm is VP9, the format for Ren'Py, which cannot "
+                                                  "play MP4 (H.264).")] = "mp4",
         fps: Annotated[float | None, Field(gt=0, le=240, description="Video frame rate; default timeline "
                                                                      "fps / step.")] = None,
+        loop: Annotated[Literal["none", "cycle", "pingpong"],
+                        Field(description="cycle: end_frame is the same pose as start_frame, so it is not "
+                                          "rendered and the video loops without a repeated frame. pingpong: "
+                                          "forward then backward.")] = "none",
+        video_crf: Annotated[int | None, Field(ge=0, le=63, description="Video quality, lower is better and "
+                                                                        "bigger; default 30 for WebM, 18 for "
+                                                                        "MP4.")] = None,
+        side_mask: Annotated[bool, Field(description="WebM from PNG frames with transparency: color on the left "
+                                                     "half, transparency on the right, for Ren'Py "
+                                                     "Movie(side_mask=True).")] = False,
         resume: Annotated[bool, Field(description="Keep the frames this tool already rendered in out_dir for "
                                                   "the same saved scene, camera and settings, and render the "
                                                   "missing, broken or out-of-date ones (to continue a stopped "
                                                   "render).")] = True,
-        previews: Annotated[int, Field(ge=0, le=6, description="Frames to return as images.")] = 3,
+        previews: Annotated[int, Field(ge=0, le=6, description="Frames to return as images (per camera, at "
+                                                               "most 12 in all).")] = 3,
         preview_size: Annotated[int, Field(ge=64, le=2048)] = 512,
         cull: Annotated[bool, Field(description="Leave out what the camera sees at none of the frames "
                                                 "(render_cull, tested on up to 12 of them); put back after.")
                         ] = False,
         cull_keep: Annotated[list[str] | None, Field(description="With cull: labels never to leave out.")] = None,
     ) -> list:
-        """Renders the whole animation (or a frame range) with Iray, one image per frame, and joins
-        them into an MP4 or GIF. Waits until it is done. It takes about frames x max_time: render a
-        short range or a few frames (step) first, and ask the user before a long render."""
+        if camera and cameras:
+            raise ToolError("Give camera or cameras, not both.")
+        if cameras and len({c.lower() for c in cameras}) != len(cameras):
+            raise ToolError("cameras lists the same camera twice.")
+        if side_mask and video_format != "webm":
+            raise ToolError("side_mask needs video_format=\"webm\".")
+        if side_mask and image_format != "png":
+            raise ToolError("side_mask needs PNG frames: JPEG has no transparency.")
         settings = get_client().settings
         tl = await call("anim_timeline", {"list_animated": False})
         tl_fps = float(tl.get("fps") or 30)
@@ -871,143 +969,196 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient],
         b = int(tl["end_frame"]) if end_frame is None else end_frame
         if b < a:
             raise ToolError(f"end_frame ({b}) is before start_frame ({a}).")
-        frames = list(range(a, b + 1, step))
+        frames = animation_frames(a, b, step, loop)
+        if loop == "cycle":
+            message = loop_tools.seam_message(await loop_tools.seam_report(call, a, b), a, b)
+            if message:
+                raise ToolError(message)
+        sequence = loop_sequence(frames, loop)
         if out_dir:
             folder = Path(_abs(out_dir))
         else:
             base = Path(settings.render_dir).expanduser() if settings.render_dir else config_dir() / "renders"
             folder = base / f"anim-{time.strftime('%Y%m%d-%H%M%S')}"
-        folder.mkdir(parents=True, exist_ok=True)
+        if cameras:
+            await require_cameras(cameras)
+            targets: list[tuple[str | None, Path]] = [(c, folder / sub)
+                                                      for c, sub in zip(cameras, camera_folders(cameras), strict=True)]
+        else:
+            targets = [(camera, folder)]
         ext = "." + image_format
-        files = {f: folder / f"{name}_{f:04d}{ext}" for f in frames}
+        plans = [(cam, sub, {f: sub / f"{name}_{f:04d}{ext}" for f in frames}) for cam, sub in targets]
         if not resume:
-            taken = [p for p in files.values() if p.exists()]
+            taken = [p for _, _, files in plans for p in files.values() if p.exists()]
             if taken:
                 raise ToolError(f"{len(taken)} frames already exist in {folder}. Pass resume=true to keep "
                                 "them, or another out_dir.")
+        for _, sub, _ in plans:
+            sub.mkdir(parents=True, exist_ok=True)
 
         kept = await checkpoints.before_risky("render_animation")
-        with job_store.running("render_animation", folder, len(frames), {"out_dir": folder.as_posix()}) as job:
+        total = len(frames) * len(plans)
+        with job_store.running("render_animation", folder, total,
+                               {"out_dir": folder.as_posix(), "cameras": len(plans)}) as job:
             used = await call("render_settings", _clean(width=width, height=height, max_samples=max_samples,
                                                         max_time=max_time, quality=quality, ensure_tonemapper=True))
             scene = (await call("scene_info", {"max_nodes": 1, "include_hidden": False})).get("scene") or {}
-            signature = render_outputs.fingerprint({
-                "tool": "render_animation",
-                "scene": render_outputs.scene_revision(scene.get("filename")),
-                "camera": camera or scene.get("viewport_camera"),
-                "settings": render_outputs.settings_key(used),
-            })
-            outputs = render_outputs.RenderManifest(folder)
-            states = {f: outputs.status(files[f], signature=signature) for f in frames}
-            todo = [f for f in frames if states[f] != render_outputs.DONE]
-            redone = {state: sum(1 for f in todo if states[f] == state)
-                      for state in (render_outputs.BROKEN, render_outputs.STALE)}
-            job.update(done=len(frames) - len(todo), to_render=len(todo))
+            revision = render_outputs.scene_revision(scene.get("filename"))
+            work: list[CameraWork] = []
+            for cam, sub, files in plans:
+                signature = render_outputs.fingerprint({
+                    "tool": "render_animation",
+                    "scene": revision,
+                    "camera": cam or scene.get("viewport_camera"),
+                    "settings": render_outputs.settings_key(used),
+                })
+                outputs = render_outputs.RenderManifest(sub)
+                states = {f: outputs.status(files[f], signature=signature) for f in frames}
+                work.append(CameraWork(cam, sub, files, signature, outputs,
+                                       [f for f in frames if states[f] != render_outputs.DONE], states))
+            to_render = sum(len(w.todo) for w in work)
+            done_before = total - to_render
+            job.update(done=done_before, to_render=to_render)
             rendered = 0
             stopped = False
 
-            n_prev = min(previews, len(frames))
+            n_prev = min(previews, len(frames), MAX_ANIMATION_PREVIEWS // len(plans)) if previews else 0
+            n_prev = max(n_prev, 1) if previews else 0
             preview_frames = sorted({frames[round(i * (len(frames) - 1) / max(n_prev - 1, 1))]
                                      for i in range(n_prev)})
             captures = config_dir() / "captures"
             captures.mkdir(parents=True, exist_ok=True)
-            preview_files: dict[int, Path] = {}
 
             started = time.time()
             seconds: list[float] = []
-            cam_used = camera
-            cull_frames = cull_tools.sample_frames(frames[0], frames[-1], cull_tools.MAX_SAMPLED_FRAMES)             if len(frames) > 1 else frames
-            async with culls.during(cull and bool(todo), cull_tools.cull_args(camera, cull_frames, cull_keep)) as culled:
-                for i, f in enumerate(todo):
-                    if job.stop_requested():
-                        stopped = True
-                        break
-                    job.update(current={"frame": f})
-                    args = _clean(out_path=files[f].as_posix(), camera=camera, frame=f,
-                                  overwrite=True if files[f].exists() else None)
-                    if f in preview_frames:
-                        pv = captures / f"anim-preview-{int(time.time() * 1000)}-{f}.png"
-                        args.update(preview_path=pv.as_posix(), preview_size=preview_size)
-                    try:
-                        res = await call("render", args, timeout=settings.render_timeout)
-                    except ToolError as exc:
-                        outputs.forget(files[f])
-                        done = len(frames) - len(todo) + i
-                        raise ToolError(f"Frame {f} failed: {exc} {done} of {len(frames)} frames are in {folder}; "
-                                        "call render_animation again with this out_dir to continue.") from exc
-                    problem = render_outputs.image_problem(files[f])
-                    if problem is not None:
-                        outputs.forget(files[f])
-                        done = len(frames) - len(todo) + i
-                        raise ToolError(f"Frame {f} failed: Daz Studio reported it done but {files[f].name} is "
-                                        f"{problem}. {done} of {len(frames)} frames are in {folder}; call "
-                                        "render_animation again with this out_dir to continue.")
-                    cam_used = res.get("camera") or cam_used
-                    outputs.record(files[f], signature=signature, frame=f, camera=cam_used)
-                    rendered += 1
-                    job.update(done=len(frames) - len(todo) + rendered, rendered=rendered, current=None)
-                    seconds.append(float(res.get("seconds") or 0))
-                    if res.get("preview"):
-                        preview_files[f] = Path(res["preview"])
-                    try:
-                        await ctx.report_progress(i + 1, len(todo),
-                                                  f"job {job.id}: frame {f} ({i + 1}/{len(todo)})")
-                    except Exception:
-                        pass
+            cull_frames = cull_tools.sample_frames(frames[0], frames[-1], cull_tools.MAX_SAMPLED_FRAMES) \
+                if len(frames) > 1 else frames
+            for w in work:
+                if stopped:
+                    break
+                async with culls.during(cull and bool(w.todo),
+                                        cull_tools.cull_args(w.camera, cull_frames, cull_keep)) as culled:
+                    for f in w.todo:
+                        if job.stop_requested():
+                            stopped = True
+                            break
+                        job.update(current={"frame": f, "camera": w.camera} if cameras else {"frame": f})
+                        target = w.files[f]
+                        args = _clean(out_path=target.as_posix(), camera=w.camera, frame=f,
+                                      overwrite=True if target.exists() else None)
+                        if f in preview_frames:
+                            pv = captures / f"anim-preview-{int(time.time() * 1000)}-{f}.png"
+                            args.update(preview_path=pv.as_posix(), preview_size=preview_size)
+                        where = f" ({w.camera})" if cameras else ""
+                        try:
+                            res = await call("render", args, timeout=settings.render_timeout)
+                        except ToolError as exc:
+                            w.outputs.forget(target)
+                            done = done_before + rendered
+                            raise ToolError(f"Frame {f}{where} failed: {exc} {done} of {total} frames are in "
+                                            f"{folder}; call render_animation again with this out_dir to "
+                                            "continue.") from exc
+                        problem = render_outputs.image_problem(target)
+                        if problem is not None:
+                            w.outputs.forget(target)
+                            done = done_before + rendered
+                            raise ToolError(f"Frame {f}{where} failed: Daz Studio reported it done but {target.name} "
+                                            f"is {problem}. {done} of {total} frames are in {folder}; call "
+                                            "render_animation again with this out_dir to continue.")
+                        w.camera_used = res.get("camera") or w.camera_used
+                        w.outputs.record(target, signature=w.signature, frame=f, camera=w.camera_used)
+                        rendered += 1
+                        w.rendered += 1
+                        job.update(done=done_before + rendered, rendered=rendered, current=None)
+                        seconds.append(float(res.get("seconds") or 0))
+                        if res.get("preview"):
+                            w.previews[f] = Path(res["preview"])
+                        try:
+                            await ctx.report_progress(rendered, to_render,
+                                                      f"job {job.id}: frame {f}{where} ({rendered}/{to_render})")
+                        except Exception:
+                            pass
+                if culled:
+                    w.cull = cull_tools.summary(culled)
 
-            result: dict[str, Any] = {
+            result: dict[str, object] = {
                 "job_id": job.id,
                 "folder": folder.as_posix(),
                 "frames": len(frames),
                 "first_frame": frames[0],
                 "last_frame": frames[-1],
                 "step": step,
+                "loop": loop,
                 "rendered": rendered,
-                "kept": len(frames) - len(todo),
-                "redone_broken": redone[render_outputs.BROKEN],
-                "redone_out_of_date": redone[render_outputs.STALE],
-                "manifest": outputs.path.as_posix(),
-                "files": f"{name}_####{ext}",
-                "camera": cam_used,
+                "kept": done_before,
                 "seconds": round(time.time() - started, 1),
                 "seconds_per_frame": round(sum(seconds) / len(seconds), 1) if seconds else None,
                 "settings": used,
-                "video": None,
             }
-            if culled:
-                result["cull"] = cull_tools.summary(culled)
+            if loop == "cycle":
+                result["repeats_start_frame"] = b
             if kept:
                 result["checkpoint"] = kept
+            ffmpeg = video.find_ffmpeg(settings.extra.get("ffmpeg")) if video_format != "none" and not stopped \
+                else None
+            vfps = fps or tl_fps / step
+            per_camera: list[dict[str, object]] = []
+            for w in work:
+                entry: dict[str, object] = {
+                    "camera": w.camera_used,
+                    "folder": w.folder.as_posix(),
+                    "rendered": w.rendered,
+                    "kept": len(frames) - len(w.todo),
+                    "redone_broken": sum(1 for f in w.todo if w.states[f] == render_outputs.BROKEN),
+                    "redone_out_of_date": sum(1 for f in w.todo if w.states[f] == render_outputs.STALE),
+                    "manifest": w.outputs.path.as_posix(),
+                    "files": f"{name}_####{ext}",
+                    "video": None,
+                }
+                if w.cull:
+                    entry["cull"] = w.cull
+                if video_format != "none" and not stopped:
+                    if not ffmpeg:
+                        entry["video_error"] = ("No ffmpeg found (looked on PATH and in the Daz Studio folder). "
+                                                "Install ffmpeg or set \"ffmpeg\" in ~/.daz3d-mcp/settings.json.")
+                    else:
+                        out = w.folder / f"{name}.{video_format}"
+                        clip = [w.files[f] for f in sequence]
+                        try:
+                            await anyio.to_thread.run_sync(
+                                partial(video.encode, ffmpeg, clip, out, vfps, video_format, crf=video_crf,
+                                        side_mask=side_mask))
+                            entry["video"] = out.as_posix()
+                            entry["video_codec"] = video.codec_of(ffmpeg, video_format)
+                            entry["video_fps"] = round(vfps, 3)
+                            entry["video_frames"] = len(clip)
+                            entry["video_seconds"] = round(len(clip) / vfps, 2)
+                            if side_mask:
+                                entry["renpy"] = f"Movie(play=\"{out.name}\", side_mask=True)"
+                        except video.VideoError as exc:
+                            entry["video_error"] = str(exc)
+                per_camera.append(entry)
+            if cameras:
+                result["cameras"] = per_camera
+            else:
+                result.update(per_camera[0])
+                result["folder"] = folder.as_posix()
             if stopped:
                 result["stopped"] = True
-                result["remaining"] = len(todo) - rendered
+                result["remaining"] = to_render - rendered
                 result["note"] = (f"Stopped by render_job_stop after {rendered} new frames; no video was made. Call "
                                   "render_animation again with this out_dir to render the rest.")
-                job.finish(jobs.STOPPED, rendered=rendered, remaining=len(todo) - rendered)
-            elif video_format != "none":
-                vfps = fps or tl_fps / step
-                ffmpeg = video.find_ffmpeg(settings.extra.get("ffmpeg"))
-                if not ffmpeg:
-                    result["video_error"] = ("No ffmpeg found (looked on PATH and in the Daz Studio folder). "
-                                             "Install ffmpeg or set \"ffmpeg\" in ~/.daz3d-mcp/settings.json.")
-                else:
-                    out = folder / f"{name}.{video_format}"
-                    try:
-                        await anyio.to_thread.run_sync(
-                            lambda: video.encode(ffmpeg, [files[f] for f in frames], out, vfps, video_format))
-                        result["video"] = out.as_posix()
-                        result["video_fps"] = round(vfps, 3)
-                        result["video_seconds"] = round(len(frames) / vfps, 2)
-                    except video.VideoError as exc:
-                        result["video_error"] = str(exc)
+                job.finish(jobs.STOPPED, rendered=rendered, remaining=to_render - rendered)
 
             content: list = []
-            for f in preview_frames:
-                shown = preview_files.get(f) or files[f]
-                suffix = shown.suffix.lower()
-                if shown.is_file() and shown.stat().st_size <= PREVIEW_MAX_BYTES and suffix in (".png", ".jpg", ".jpeg"):
-                    content.append(f"frame {f}")
-                    content.append(Image(data=shown.read_bytes(), format="png" if suffix == ".png" else "jpeg"))
+            for w in work:
+                for f in preview_frames:
+                    shown = w.previews.get(f) or w.files[f]
+                    suffix = shown.suffix.lower()
+                    if shown.is_file() and shown.stat().st_size <= PREVIEW_MAX_BYTES and \
+                            suffix in (".png", ".jpg", ".jpeg"):
+                        content.append(f"frame {f} ({w.camera_used})" if cameras else f"frame {f}")
+                        content.append(Image(data=shown.read_bytes(), format="png" if suffix == ".png" else "jpeg"))
             content.append(json.dumps(result))
             return content
 

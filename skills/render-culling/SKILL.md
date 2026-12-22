@@ -151,8 +151,9 @@ Check `kept` and the warnings, and raise `shadow_margin` for a low sun.
 beat drops what its own camera does not see, and `shots.json` records how
 much each beat hid.
 
-**An animation loop from three cameras:** one `render_animation(camera=...,
-cull=true)` per camera; each tests 12 frames of its range.
+**An animation loop from three cameras:** `render_animation(cameras=[...],
+cull=true)`; each camera tests 12 frames of the range and hides only what it
+cannot see, and everything is put back before the next camera.
 
 ## What it saves, measured
 

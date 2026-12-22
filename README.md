@@ -63,7 +63,10 @@ per line, for visual novels, comics and storyboards.
 ### Animation
 
 `anim_keys_set`, animation presets and Mixamo FBX or BVH import animate
-figures; `render_animation` renders every frame to an MP4 or GIF.
+figures; `render_animation` renders every frame to a WebM, MP4 or GIF, from one
+camera or several. `anim_loop_close` makes the end of an animation match its
+start, for loops that play over and over in a game such as a Ren'Py visual
+novel.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/MictlanLabs/Daz3D-MCP/main/docs/images/waving-animation.gif" alt="A Genesis 9 character waving, rendered with render_animation" width="480">
@@ -254,6 +257,7 @@ settings, token and content index.
 | `anim_preview` | Viewport images of several frames |
 | `anim_foot_contact` | Finds feet through the floor, floating and sliding; can fix the hip height |
 | `anim_retime` / `anim_offset` | Faster, slower or a set length / later, moved, turned or put on a spot |
+| `anim_loop_close` | Makes an animation loop seamlessly: the end lands on the start pose at the same speed, spread over the last frames; can keep a walk on the spot; `dry_run` only reports the gaps |
 | `anim_preset_list` / `anim_preset_save` / `anim_preset_apply` | Animation presets: built-in, your own (looping, repeated) and bought .duf ones |
 | `anim_file_inspect` / `anim_import` | Reads a BVH or binary FBX (Mixamo, CMU...) and adapts it to a Genesis figure with a bone map |
 | `camera_create` / `camera_set` | Adds or changes a camera; can frame nodes automatically |
@@ -265,12 +269,12 @@ settings, token and content index.
 | `render` | Renders to a file and returns the image |
 | `render_shots` | Renders a conversation as a series of shots (faces, gazes and camera per line) for visual novels |
 | `render_cull` | Leaves out of the render what a camera cannot see (out of frame, behind it, clothing under clothing), keeping what still shapes the light; `cull=true` on `render`, `render_shots` and `render_animation` does it per shot |
-| `render_animation` | Renders every frame of the animation and joins them into an MP4 or GIF; a stopped render continues where it left off, redoing empty, cut or out-of-date frames |
+| `render_animation` | Renders every frame of the animation and joins them into a WebM (VP9, for Ren'Py), MP4 or GIF; `cameras` renders the same frames from several cameras, `loop="cycle"` leaves out the frame that repeats the start (and refuses a loop whose ends do not match), `loop="pingpong"` plays it forward and back, `side_mask` keeps transparency for Ren'Py; a stopped render continues where it left off, redoing empty, cut or out-of-date frames |
 | `render_job_status` / `render_job_stop` | Follows a `render_animation` or `render_shots` job, also from another agent, and stops it after the image in progress |
 | `run_script` | Runs DazScript for anything else (can be disabled) |
 | `daz_guide` | Returns the skills as text for agents without skills support |
 
-Skills: `daz-basics`, `scene-building`, `characters`, `faces`, `furniture-poses`, `dialogue-scenes`, `rendering`, `render-culling`, `cross-generation-clothing`, `dforce-clothing`, `third-party-assets`, `animation`.
+Skills: `daz-basics`, `scene-building`, `characters`, `faces`, `furniture-poses`, `dialogue-scenes`, `rendering`, `render-culling`, `cross-generation-clothing`, `dforce-clothing`, `third-party-assets`, `animation`, `animation-loops`.
 
 Try it: *"Open ~/Documents/scene.duf in Daz, describe the scene and show me a capture."*
 Or: *"Build a scene with two Genesis 9 characters, dressed and posed, talking
