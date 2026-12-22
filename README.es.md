@@ -64,7 +64,10 @@ entera, una imagen por línea, para novelas visuales, cómics y storyboards.
 ### Animación
 
 `anim_keys_set`, los presets de animación y la importación de FBX de Mixamo o
-BVH animan figuras; `render_animation` renderiza cada fotograma a un MP4 o GIF.
+BVH animan figuras; `render_animation` renderiza cada fotograma a un WebM, MP4 o
+GIF, desde una cámara o varias. `anim_loop_close` hace que el final de una
+animación coincida con su inicio, para loops que se repiten sin fin en un juego
+como una novela visual de Ren'Py.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/MictlanLabs/Daz3D-MCP/main/docs/images/waving-animation.gif" alt="Un personaje Genesis 9 saludando con la mano, renderizado con render_animation" width="480">
@@ -256,6 +259,7 @@ configuración, el token y el índice de contenido.
 | `anim_preview` | Imágenes del viewport de varios frames |
 | `anim_foot_contact` | Detecta pies que atraviesan el piso, flotan o resbalan; puede corregir la altura de la cadera |
 | `anim_retime` / `anim_offset` | Más rápido, más lento o a una duración / más tarde, movido, girado o en un punto |
+| `anim_loop_close` | Hace que una animación se repita sin cortes: el final cae en la pose del inicio y a la misma velocidad, repartido en los últimos cuadros; puede dejar una caminata en el sitio; `dry_run` solo informa las diferencias |
 | `anim_preset_list` / `anim_preset_save` / `anim_preset_apply` | Presets de animación: incluidos, propios (en bucle, repetidos) y .duf comprados |
 | `anim_file_inspect` / `anim_import` | Lee un BVH o FBX binario (Mixamo, CMU...) y lo adapta a una figura Genesis con un mapa de huesos |
 | `camera_create` / `camera_set` | Crea o cambia una cámara; puede encuadrar nodos sola |
@@ -267,12 +271,12 @@ configuración, el token y el índice de contenido.
 | `render` | Renderiza a un archivo y devuelve la imagen |
 | `render_shots` | Renderiza una conversación como serie de planos (caras, miradas y cámara por línea) para novelas visuales |
 | `render_cull` | Deja fuera del render lo que la cámara no ve (fuera de cuadro, detrás de ella, ropa bajo otra ropa) y conserva lo que aún afecta a la luz; `cull=true` en `render`, `render_shots` y `render_animation` lo hace por plano |
-| `render_animation` | Renderiza cada cuadro de la animación y los une en un MP4 o GIF; un render detenido sigue donde se quedó y rehace los cuadros vacíos, cortados o desactualizados |
+| `render_animation` | Renderiza cada cuadro de la animación y los une en un WebM (VP9, para Ren'Py), MP4 o GIF; `cameras` renderiza los mismos cuadros desde varias cámaras, `loop="cycle"` omite el cuadro que repite el inicio (y rechaza un loop cuyos extremos no coinciden), `loop="pingpong"` lo reproduce hacia adelante y hacia atrás, `side_mask` conserva la transparencia para Ren'Py; un render detenido sigue donde se quedó y rehace los cuadros vacíos, cortados o desactualizados |
 | `render_job_status` / `render_job_stop` | Sigue un trabajo de `render_animation` o `render_shots`, también desde otro agente, y lo detiene al terminar la imagen en curso |
 | `run_script` | Ejecuta DazScript para todo lo demás (se puede desactivar) |
 | `daz_guide` | Devuelve las skills como texto para agentes sin soporte de skills |
 
-Skills: `daz-basics`, `scene-building`, `characters`, `faces`, `furniture-poses`, `dialogue-scenes`, `rendering`, `render-culling`, `cross-generation-clothing`, `dforce-clothing`, `third-party-assets`, `animation`.
+Skills: `daz-basics`, `scene-building`, `characters`, `faces`, `furniture-poses`, `dialogue-scenes`, `rendering`, `render-culling`, `cross-generation-clothing`, `dforce-clothing`, `third-party-assets`, `animation`, `animation-loops`.
 
 Pruébalo: *"Abre ~/Documents/escena.duf en Daz, describe la escena y muéstrame una captura."*
 O: *"Monta una escena con dos personajes Genesis 9, vestidos y posados,

@@ -49,8 +49,11 @@ renders small and short there unless the user asks otherwise.
 
 `render_animation` renders every frame of the timeline range (or
 `start_frame`..`end_frame`) with Iray, saves `frame_0000.png`... in a folder
-and joins them into `frame.mp4` (`video_format="gif"` for a GIF, `"none"` for
-frames only). It uses ffmpeg from PATH or the one Daz Studio ships.
+and joins them into `frame.mp4` (`video_format="webm"` for VP9, the format
+Ren'Py plays; `"gif"` for a GIF; `"none"` for frames only). It uses ffmpeg
+from PATH or the one Daz Studio ships. `cameras=[...]` renders the same frames
+from several cameras into a subfolder each. Loops (`loop="cycle"` or
+`"pingpong"`) and transparent videos (`side_mask`) are in `animation-loops`.
 
 - **Time:** about frames x `max_time` (plus a few seconds per frame to load
   the scene into Iray). 120 frames at `max_time=30` is about an hour. Always

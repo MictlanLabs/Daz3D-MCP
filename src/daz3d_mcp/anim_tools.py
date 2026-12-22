@@ -84,7 +84,7 @@ def poses_to_tracks(keys: list[KeyPose]) -> dict:
     return tracks
 
 
-def _chunks(tracks: dict, size: int) -> list[dict]:
+def chunk_tracks(tracks: dict, size: int) -> list[dict]:
     """Splits bone tracks over several calls so each request stays small."""
     bones = list((tracks.get("bones") or {}).items())
     rest = {k: v for k, v in tracks.items() if k != "bones" and v}
@@ -135,7 +135,7 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient]) -> N
                          extend_range: bool = True) -> dict:
         total = {"keys_set": 0, "not_found": {"bones": [], "morphs": [], "properties": []}}
         last: dict = {}
-        for chunk in _chunks(tracks, BONES_PER_CALL):
+        for chunk in chunk_tracks(tracks, BONES_PER_CALL):
             last = await call("anim_keys_set", _clean(node=node, tracks=chunk, replace=replace,
                                                       extend_range=None if extend_range else False))
             total["keys_set"] += last.get("keys_set", 0)
@@ -211,11 +211,16 @@ def register(mcp: FastMCP, call: Call, get_client: Callable[[], DazClient]) -> N
         end_frame: float | None = None,
         summary: Annotated[bool, Field(description="Only which bones and dials are keyed and over which "
                                                    "frames.")] = False,
+        at_frames: Annotated[list[float] | None, Field(min_length=1, max_length=2000,
+                                                       description="Rows at these frames instead of at the keys, "
+                                                                   "with the values Daz interpolates there, for "
+                                                                   "every animated channel.")] = None,
     ) -> dict:
         """Reads keyframes of a node as tracks ({bones: {bone: {rotation: [[frame, x, y, z], ...]}}...}),
         the same format anim_keys_set takes."""
         return await call("anim_keys_get", _clean(node=node, bones=bones, start_frame=start_frame,
-                                                  end_frame=end_frame, summary=summary or None))
+                                                  end_frame=end_frame, summary=summary or None,
+                                                  at_frames=at_frames))
 
     @mcp.tool(annotations=DESTRUCTIVE)
     async def anim_keys_delete(

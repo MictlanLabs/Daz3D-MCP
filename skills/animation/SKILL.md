@@ -156,5 +156,8 @@ anim_preview()
 
 `anim_preview` shows the viewport. To render the animation with Iray use
 `render_animation` (see the `rendering` skill): one image per frame, joined
-into an MP4. It takes about frames x `max_time`: agree with the user on the
-frames, size and time per frame first. A single frame is `render(frame=N)`.
+into a WebM, MP4 or GIF. It takes about frames x `max_time`: agree with the
+user on the frames, size and time per frame first. A single frame is
+`render(frame=N)`. For a video that plays over and over (a Ren'Py loop), read
+`animation-loops`: `anim_loop_close` makes the end match the start and
+`render_animation(loop="cycle")` renders it without the repeated frame.

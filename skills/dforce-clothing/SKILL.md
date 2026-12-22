@@ -98,7 +98,9 @@ dforce_simulate(items=["Long Dress"], frames=[0, 90])
   starts. `start_pose="current"` is usual for animations whose first frame is
   already a natural pose.
 - A loop's last frame and first frame will not match exactly, because cloth
-  keeps moving. Animate two cycles, simulate both and render the second.
+  keeps moving. Animate two cycles, simulate both and render the second, or
+  render it as `loop="pingpong"` (see `animation-loops`). Simulate again after
+  `anim_loop_close`.
 - Change the animation and the simulation is out of date: simulate again
   before `render_animation`.
 

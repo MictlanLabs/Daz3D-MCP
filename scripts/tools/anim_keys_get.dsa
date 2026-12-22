@@ -16,6 +16,7 @@ function dazmcpTool(args) {
 	var lo = args.start_frame !== undefined && args.start_frame !== null ? DazMcp.frameTime(args.start_frame) : -1e12;
 	var hi = args.end_frame !== undefined && args.end_frame !== null ? DazMcp.frameTime(args.end_frame) : 1e12;
 	var max = args.max_keys || 20000;
+	var sample = DazMcp.isArray(args.at_frames) ? args.at_frames : null;
 	var groups = {};
 	var total = 0;
 	var truncated = false;
@@ -45,7 +46,11 @@ function dazmcpTool(args) {
 		g = groups[id];
 		if (!g.animated) { continue; }
 		var times = [];
-		for (j in g.times) { if (g.times.hasOwnProperty(j)) { times.push(Number(j)); } }
+		if (sample) {
+			for (j = 0; j < sample.length; j++) { times.push(DazMcp.frameTime(sample[j])); }
+		} else {
+			for (j in g.times) { if (g.times.hasOwnProperty(j)) { times.push(Number(j)); } }
+		}
 		if (!times.length) { continue; }
 		times.sort(function (a, b) { return a - b; });
 		first = first === null ? times[0] : Math.min(first, times[0]);

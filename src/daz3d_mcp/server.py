@@ -15,7 +15,7 @@ from mcp.types import CallToolResult, ContentBlock, ToolAnnotations
 from pydantic import Field
 
 from daz3d_mcp import (__version__, anim_tools, asset_tools, checkpoint_tools, cull_tools, dforce_tools, jobs,
-                       scene_tools, usage)
+                       loop_tools, scene_tools, usage)
 from daz3d_mcp.client import DazClient
 from daz3d_mcp.errors import DazToolError, error_result, find_daz_error
 from daz3d_mcp.paths import config_dir
@@ -65,10 +65,13 @@ rate and range); anim_preset_apply plays saved or built-in motions;
 anim_import brings Mixamo FBX or mocap BVH onto a Genesis figure; anim_retime
 and anim_offset change speed, timing and place; anim_foot_contact and
 anim_preview check the result.
+Loops (Ren'Py): anim_loop_close makes the end pose match the start;
+render_animation(loop="cycle", video_format="webm") renders it without the
+repeated frame, cameras=[...] from several cameras, side_mask for transparency.
 If your client has no skills, read the guides with daz_guide first: daz-basics,
 then scene-building, characters, faces, furniture-poses, dialogue-scenes,
 rendering, render-culling, cross-generation-clothing, dforce-clothing,
-third-party-assets and animation.
+third-party-assets, animation and animation-loops.
 run_script runs free DazScript (ES5 JavaScript) for anything the named tools
 do not cover; prefer the named tools when they exist.
 """
@@ -133,6 +136,7 @@ def create_server(client: DazClient | None = None) -> FastMCP:
     jobs.register(mcp, job_store)
     keeper = checkpoint_tools.register(mcp, call, culler, lambda: get_client().settings, job_store)
     dforce_tools.register(mcp, call, keeper, job_store)
+    loop_tools.register(mcp, call, keeper, job_store)
 
     # ------------------------------------------------------------ session --
     @mcp.tool(annotations=READ_ONLY)
