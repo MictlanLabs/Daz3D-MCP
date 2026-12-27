@@ -295,3 +295,12 @@ def test_tool_rebuilds_everything_a_figure_wears(bridge, server):
     assert top["converted"][0]["clone"] == "CloneGenesis8Female" and top["verdict"] == "ok"
     one = call(server, "wearable_refit", item="Bardot Top")
     assert one["verdict"] == "ok" and one["rig"]["converted"] is True
+
+
+def test_a_check_leaves_a_saved_scene_saved(client, tmp_path, monkeypatch):
+    # The check turns the bones and dials and puts them back: in Daz Studio that would count as a change
+    # inside an undo block, so it runs outside one.
+    client.run_tool("scene_save", {"path": (tmp_path / "shoes.duf").as_posix()})
+    monkeypatch.setenv("DAZMCP_FAKE_UNDO_ONLY", "1")
+    client.run_tool("wearable_refit", {"item": "Night Out Heels"})
+    assert client.run_tool("status")["scene"]["modified"] is False

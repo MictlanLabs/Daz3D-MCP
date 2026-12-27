@@ -123,3 +123,84 @@ def test_a_file_in_centimeters_is_not_touched(server, tmp_path, monkeypatch):
 
 def test_inspection_says_whether_the_size_includes_the_objects(tmp_path):
     assert meshes.inspect_mesh(write_objects_fbx(tmp_path / "Room.fbx", ROOM, METERS))["size_includes_transforms"]
+
+
+@pytest.mark.parametrize("sizing", [{}, {"scale": 1.1}])
+def test_a_corrected_garment_keeps_its_size_as_clothing(server, content_library, tmp_path, monkeypatch, sizing):
+    # The Transfer Utility works on the mesh's own points: the size import_mesh put on the node has to go
+    # into the points first, or the clothing comes out 100 times too small.
+    monkeypatch.setenv("DAZMCP_FAKE_FBX_UNIT", "ignored")
+    call(server, "content_load", path=(content_library / "People/Genesis 9/Genesis 9.duf").as_posix(), kind="figure")
+    garment = write_objects_fbx(tmp_path / "Cape.fbx", {"Cape": ([-0.32, 0.55, -0.24], [0.32, 1.52, -0.08], [0, 0, 0])},
+                                METERS)
+    cape = call(server, "import_mesh", path=str(garment), label="Hero Cape", **sizing)
+    assert cape["size_corrected"]["factor"] == 100
+    res = call(server, "wearable_from_mesh", item="Hero Cape", figure="Genesis 9")
+    assert res["label"] == "Hero Cape" and res["fitted_to"] == "Genesis 9"
+    assert res["transform_applied"]["scale"] == pytest.approx(100 * sizing.get("scale", 1))
+    worn = call(server, "node_set", node="Hero Cape")["bbox_ws"]
+    assert worn == {"min": pytest.approx(cape["bbox"]["min"], abs=0.01), "max": pytest.approx(cape["bbox"]["max"], abs=0.01)}
+
+
+def edit_node(bridge, label, **values):
+    state = json.loads(bridge.state.read_text())
+    for node in state["nodes"]:
+        if node.get("label") == label:
+            node.update(values)
+    bridge.state.write_text(json.dumps(state))
+
+
+GARMENT = {"Cape": ([-32, 55, -24], [32, 152, -8], [0, 0, 0])}
+
+
+@pytest.fixture
+def figure(server, content_library):
+    call(server, "content_load", path=(content_library / "People/Genesis 9/Genesis 9.duf").as_posix(), kind="figure")
+
+
+def test_an_origin_alone_is_not_a_move(server, bridge, figure, tmp_path):
+    # Daz Studio turns a mesh around its origin (center point); a garment whose origin is not at 0 but that was
+    # never moved must be converted as it is.
+    call(server, "import_mesh", path=str(write_objects_fbx(tmp_path / "Cape.fbx", GARMENT, 1.0)), label="Cape")
+    edit_node(bridge, "Cape", origin=[0, 120, -16])
+    before = call(server, "node_set", node="Cape")["bbox_ws"]
+    res = call(server, "wearable_from_mesh", item="Cape", figure="Genesis 9")
+    assert "transform_applied" not in res
+    assert call(server, "node_set", node="Cape")["bbox_ws"] == before
+
+
+def test_a_scaled_garment_with_an_origin_keeps_its_place(server, bridge, figure, tmp_path):
+    call(server, "import_mesh", path=str(write_objects_fbx(tmp_path / "Cape.fbx", GARMENT, 1.0)), label="Cape")
+    edit_node(bridge, "Cape", origin=[0, 120, -16], scale=1.05)
+    before = call(server, "node_set", node="Cape")["bbox_ws"]
+    res = call(server, "wearable_from_mesh", item="Cape", figure="Genesis 9")
+    assert res["transform_applied"]["scale"] == pytest.approx(1.05)
+    after = call(server, "node_set", node="Cape")["bbox_ws"]
+    assert after == {"min": pytest.approx(before["min"], abs=0.01), "max": pytest.approx(before["max"], abs=0.01)}
+
+
+def test_a_mirrored_garment_is_refused_and_left_alone(server, bridge, figure, tmp_path):
+    around_origin = {"Cape": ([-30, -30, -30], [30, 30, 30], [0, 0, 0])}  # a mirror leaves it on the legs
+    call(server, "import_mesh", path=str(write_objects_fbx(tmp_path / "Cape.fbx", around_origin, 1.0)), label="Cape")
+    edit_node(bridge, "Cape", scale=-1)
+    before = json.loads(bridge.state.read_text())
+    async def go():
+        return await server.call_tool("wearable_from_mesh", {"item": "Cape", "figure": "Genesis 9"})
+    with pytest.raises(Exception) as err:
+        anyio.run(go)
+    assert "mirrored" in str(err.value)
+    cape = next(n for n in json.loads(bridge.state.read_text())["nodes"] if n.get("label") == "Cape")
+    old = next(n for n in before["nodes"] if n.get("label") == "Cape")
+    assert cape.get("bbox_local") == old.get("bbox_local") and cape.get("scale") == -1
+
+
+def test_a_converted_garment_is_unsaved_work_without_an_undo_step(server, bridge, figure, tmp_path, monkeypatch):
+    # Redo of a Transfer Utility step makes an empty figure in Daz Studio 6.26, so the call marks the scene
+    # instead of leaving an undo step.
+    call(server, "import_mesh", path=str(write_objects_fbx(tmp_path / "Cape.fbx", GARMENT, 1.0)), label="Cape")
+    call(server, "scene_save", path=str(tmp_path / "cape.duf"))
+    monkeypatch.setenv("DAZMCP_FAKE_UNDO_ONLY", "1")
+    call(server, "wearable_from_mesh", item="Cape", figure="Genesis 9")
+    state = json.loads(bridge.state.read_text())
+    assert state["modified"] is True
+    assert "Daz3D-MCP wearable_from_mesh" not in state.get("undoCaptions", [])

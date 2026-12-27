@@ -37,6 +37,113 @@ function meshDescendants(node) {
 	return out;
 }
 
+var PROBES = [[0, 0, 0], [100, 0, 0], [0, 100, 0], [0, 0, 100]];
+
+// A mesh's own points are in Daz's default world space, and the node's world
+// transform turns them around the node's origin (center point): the world
+// place of a point v is getWSTransform().multVec(v - origin).
+function worldMap(node) {
+	var m = node.getWSTransform();
+	var o = node.getOrigin();
+	return function (x, y, z) { return m.multVec(new DzVec3(x - o.x, y - o.y, z - o.z)); };
+}
+
+function movesPoints(node) {
+	var map = worldMap(node);
+	var i, p, w;
+	for (i = 0; i < PROBES.length; i++) {
+		p = PROBES[i];
+		w = map(p[0], p[1], p[2]);
+		if (Math.abs(w.x - p[0]) > 1e-3 || Math.abs(w.y - p[1]) > 1e-3 || Math.abs(w.z - p[2]) > 1e-3) { return true; }
+	}
+	return false;
+}
+
+function transformControls(node) {
+	var out = [[node.getXPosControl(), 0], [node.getYPosControl(), 0], [node.getZPosControl(), 0],
+		[node.getXRotControl(), 0], [node.getYRotControl(), 0], [node.getZRotControl(), 0], [node.getScaleControl(), 1]];
+	if (typeof node.getXScaleControl === "function") {
+		out.push([node.getXScaleControl(), 1], [node.getYScaleControl(), 1], [node.getZScaleControl(), 1]);
+	}
+	return out;
+}
+
+// Scale along each axis and whether the transform mirrors the mesh.
+function linearPart(map) {
+	var a = map(0, 0, 0);
+	var axes = [map(100, 0, 0), map(0, 100, 0), map(0, 0, 100)];
+	var v = [], scale = [], i, d;
+	for (i = 0; i < 3; i++) {
+		v.push([(axes[i].x - a.x) / 100, (axes[i].y - a.y) / 100, (axes[i].z - a.z) / 100]);
+		scale.push(DazMcp.round(Math.sqrt(v[i][0] * v[i][0] + v[i][1] * v[i][1] + v[i][2] * v[i][2]), 6));
+	}
+	d = v[0][0] * (v[1][1] * v[2][2] - v[1][2] * v[2][1]) - v[0][1] * (v[1][0] * v[2][2] - v[1][2] * v[2][0]) +
+		v[0][2] * (v[1][0] * v[2][1] - v[1][1] * v[2][0]);
+	return { scale: scale, mirrored: d < 0 };
+}
+
+function morphCount(node) {
+	var obj = node.getObject();
+	var n = 0, i, count;
+	try { count = obj.getNumModifiers(); } catch (e) { count = 0; }
+	for (i = 0; i < count; i++) {
+		try { if (obj.getModifier(i).inherits("DzMorph")) { n++; } } catch (e2) { /* not a morph */ }
+	}
+	return n;
+}
+
+// The Transfer Utility works on the mesh's own points and drops the node's
+// move, turn and scale (for example the size import_mesh corrects or the scale
+// it was given). Put them into the points first, so the result keeps the size
+// and place the mesh has in the scene. Nothing is changed when the transform
+// cannot be cleared.
+function bakeTransform(node) {
+	var parent = node.getNodeParent();
+	var map, shape, geo, count, i, v, w, lin, points, saved, detach, left;
+	if (!movesPoints(node)) { return null; }
+	map = worldMap(node);
+	lin = linearPart(map);
+	if (lin.mirrored) {
+		throw DazMcp.fail("bad_args", node.getLabel() + " is mirrored (a negative scale), so its faces would turn " +
+			"inside out. Apply its transforms in the program it came from and import it again.");
+	}
+	shape = node.getObject().getCurrentShape();
+	geo = shape.getGeometry();
+	count = geo.getNumVertices();
+	points = [];
+	for (i = 0; i < count; i++) {
+		v = geo.getVertex(i);
+		w = map(v.x, v.y, v.z);
+		points.push(w);
+	}
+	saved = transformControls(node);
+	for (i = 0; i < saved.length; i++) { saved[i].push(saved[i][0].getValue()); }
+	// Only the move of the node itself is put into the points; a parent that
+	// moves too (the skeleton of an FBX exported from Daz, scaled by
+	// import_mesh) is let go of, since the points now hold its move as well.
+	detach = !!(parent && movesPoints(parent));
+	if (detach) { parent.removeNodeChild(node, false); }
+	for (i = 0; i < saved.length; i++) { saved[i][0].setValue(saved[i][1]); }
+	try { node.update(); } catch (e) { /* checked below */ }
+	left = movesPoints(node);
+	if (left) {
+		for (i = 0; i < saved.length; i++) { saved[i][0].setValue(saved[i][2]); }
+		if (detach) { parent.addNodeChild(node, false); }
+		throw DazMcp.fail("transfer_failed", node.getLabel() + " keeps a move, turn or scale that cannot be " +
+			"cleared (a locked or driven transform), so the Transfer Utility would lose it. Nothing was changed. " +
+			"Apply its transforms in the program it came from and import it again.");
+	}
+	geo.beginEdit();
+	for (i = 0; i < count; i++) { geo.setVertex(i, points[i]); }
+	geo.finishEdit();
+	return { vertices: count, scale: lin.scale[0] === lin.scale[1] && lin.scale[1] === lin.scale[2] ? lin.scale[0] : lin.scale,
+		morphs: morphCount(node), detached_from: detach ? String(parent.getLabel()) : null };
+}
+
+// In Daz Studio 6.26, Redo of a Transfer Utility step makes an empty figure,
+// and edited points are not recorded at all: no undo block (see entry.dsa).
+function dazmcpNoUndo() { return true; }
+
 function dazmcpTool(args) {
 	var item = DazMcp.requireNode(args.item, "item");
 	var fig = DazMcp.requireNode(args.figure, "figure");
@@ -93,6 +200,11 @@ function dazmcpTool(args) {
 	}
 
 	if (type === "fitted_figure") { item.setFollowTarget(null); }
+	var itemLabel = String(item.getLabel());
+	var baked = type === "prop" ? bakeTransform(item) : null;
+	var transformWarning = type === "figure" && movesPoints(item) ? args.item + " has its own skeleton and a move, " +
+		"turn or scale (for example the size import_mesh corrected), which the Transfer Utility may drop. Check its " +
+		"size on the figure; if it is wrong, apply its transforms in the program it came from and import it again." : null;
 
 	tu = new DzTransferUtility();
 	if (!tu.setSource(fig)) { throw DazMcp.fail("transfer_failed", "The Transfer Utility did not accept " + fig.getLabel() + " as source."); }
@@ -131,7 +243,9 @@ function dazmcpTool(args) {
 		wrapperLabel = wrapper.getLabel();
 		Scene.removeNode(wrapper);
 	}
-	if (args.label) { out.setLabel(args.label); } else if (wrapperLabel) { out.setLabel(wrapperLabel); }
+	if (args.label) { out.setLabel(args.label); }
+	else if (wrapperLabel) { out.setLabel(wrapperLabel); }
+	else if (type === "prop" && String(out.getLabel()) !== itemLabel) { out.setLabel(itemLabel); }
 	t = out.getFollowTarget ? out.getFollowTarget() : null;
 	var bones = DazMcp.bones(out).length;
 	var morphs = DazMcp.morphList(out, { include_hidden: true, limit: 1 }).total;
@@ -145,7 +259,19 @@ function dazmcpTool(args) {
 		smoothing: args.smoothing !== false,
 		surfaces: DazMcp.surfaceLabels(out)
 	};
-	if (!t) { result.warning = "The new item is not fitted; try wearable_fit."; }
+	if (baked) {
+		result.transform_applied = { scale: baked.scale, vertices: baked.vertices,
+			why: "The mesh's move, turn and scale were put into its points, so it keeps its size and place." };
+		if (baked.detached_from) { result.transform_applied.detached_from = baked.detached_from; }
+	}
+	var warnings = [];
+	if (transformWarning) { warnings.push(transformWarning); }
+	if (baked && baked.morphs) {
+		warnings.push(args.item + " had " + baked.morphs + " morph(s) of its own; they were made for its old size and " +
+			"turn, so they may move the points too little or the wrong way.");
+	}
+	if (!t) { warnings.push("The new item is not fitted; try wearable_fit."); }
+	if (warnings.length) { result.warning = warnings.join(" "); }
 	if (posed.length) { result.note = "Load the pose again: the item now follows the figure."; }
 	if (wrapper) { result.converted_mesh = "Used the mesh inside " + args.item + (wrapperLabel ? " and removed its empty skeleton." : "."); }
 	return result;

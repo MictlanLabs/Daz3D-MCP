@@ -142,6 +142,11 @@ content_load(pose, target="Ana")                # pose again: the cape follows
   figure was moved, move it back to [0, 0, 0] first, convert, then move it.
   `wearable_from_mesh` refuses meshes that do not touch the figure, and
   posed figures (`figure_posed`): reset the pose, convert, pose again.
+- A garment without a skeleton of its own whose size `import_mesh` corrected
+  (`size_corrected`), or that you scaled or moved onto the body, keeps that
+  size and place: the result's `transform_applied` says the node's transform
+  went into the mesh first. A rigged garment (imported as a figure) may lose
+  it: check its size, and read the result's `warning`.
 - `shape="current"` when the garment was made around a character's shape
   (a character preset or morphs dialed in) instead of the base figure.
 - `kind="hair"` for hair, so Daz files it as hair.

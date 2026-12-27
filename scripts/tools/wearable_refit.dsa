@@ -705,6 +705,18 @@ function wornItems(fig) {
 	return out;
 }
 
+// check and worn only measure: their pose and dial changes are put back, so
+// they run outside an undo block (see entry.dsa).
+function dazmcpReadOnly(args) {
+	return args.action !== "fix" && args.action !== "convert";
+}
+
+// convert runs the Transfer Utility, whose Redo makes an empty figure in Daz
+// Studio 6.26: no undo block for it.
+function dazmcpNoUndo(args) {
+	return args.action === "convert";
+}
+
 function dazmcpTool(args) {
 	if (args.action === "worn") {
 		var wnode = DazMcp.requireNode(args.item, "item");

@@ -28,8 +28,29 @@ state.renderProps = state.renderProps || defaultRenderProps();
 Object.keys(state.renderProps).forEach(function (k) { state.renderProps[k].render = true; });
 
 var dirty = false;
+// Open undo blocks, innermost last: whether something changed in each.
+var holds = [];
+// Daz Studio marks the scene as changed only when an undo block with changes is
+// accepted. DAZMCP_FAKE_UNDO_ONLY models that; without it every change marks it.
+var UNDO_ONLY = !!process.env.DAZMCP_FAKE_UNDO_ONLY;
 function saveState() { dirty = true; }
-function changed() { state.modified = true; dirty = true; }
+function changed() {
+	dirty = true;
+	if (holds.length) { holds[holds.length - 1] = true; }
+	if (!UNDO_ONLY) { state.modified = true; }
+}
+state.undoCaptions = state.undoCaptions || [];
+global.beginUndo = function () { holds.push(false); };
+global.acceptUndo = function (caption) {
+	var any = holds.pop();
+	if (!any) { return; }
+	if (holds.length) { holds[holds.length - 1] = true; return; }
+	state.modified = true;
+	state.undoCaptions.push(String(caption));
+	dirty = true;
+};
+global.cancelUndo = function () { holds.pop(); };
+global.clearUndoStack = function () { state.undoCaptions = []; saveState(); };
 process.on("exit", function () {
 	if (dirty) { fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 1)); }
 });
@@ -547,14 +568,37 @@ Node.prototype.getScaleControl = function () {
 		getDefaultValue: function () { return 1; }
 	};
 };
+// Like Daz Studio, a prop's own points sit in default world space and turn
+// around its origin (center point): its world point is
+// getWSTransform().multVec(point - origin). Parents' rotation is ignored.
+function pivotOf(node) {
+	return node.d.class !== "DzBone" && node.d.origin ? node.d.origin : [0, 0, 0];
+}
+function toWorld(node, unturned) {
+	var p = node.getWSPos(), s = node.getWSScale(), o = pivotOf(node);
+	var R = unturned ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]] : eulerM(valuesOf(node.d, "rotation", [0, 0, 0]), "YZX", "applied");
+	return function (l) {
+		var w = mvec(R, [(l[0] - o[0]) * s, (l[1] - o[1]) * s, (l[2] - o[2]) * s]);
+		return [p.x + o[0] + w[0], p.y + o[1] + w[1], p.z + o[2] + w[2]];
+	};
+}
+// The bounding box leaves out the node's own rotation, as it always has here
+// (the tests that turn props measure their meshes).
+function boxToWorld(node, box) {
+	var map = toWorld(node, true), mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+	for (var i = 0; i < 8; i++) {
+		var w = map([box[i & 1 ? 1 : 0][0], box[i & 2 ? 1 : 0][1], box[i & 4 ? 1 : 0][2]]);
+		for (var k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], w[k]); mx[k] = Math.max(mx[k], w[k]); }
+	}
+	return [mn, mx];
+}
+Node.prototype.getWSTransform = function () {
+	var map = toWorld(this), o = pivotOf(this);
+	return { multVec: function (v) { return new Vec(map([v.x + o[0], v.y + o[1], v.z + o[2]])); } };
+};
 Node.prototype.getWSBoundingBox = function () {
 	var b = this.d.bbox;
-	if (this.d.bbox_local) {
-		var p = this.getWSPos();
-		var s = this.getWSScale();
-		var l = this.d.bbox_local;
-		b = [[p.x + l[0][0] * s, p.y + l[0][1] * s, p.z + l[0][2] * s], [p.x + l[1][0] * s, p.y + l[1][1] * s, p.z + l[1][2] * s]];
-	}
+	if (this.d.bbox_local) { b = boxToWorld(this, this.d.bbox_local); }
 	return {
 		isValid: function () { return !!b; },
 		min: b ? new Vec(b[0]) : null,
@@ -645,6 +689,7 @@ Node.prototype.getObject = function () {
 		getCachedGeom: function () { return fakeMesh(self); },
 		getCurrentShape: function () {
 			return {
+				getGeometry: function () { return editableMesh(d); },
 				getNumMaterials: function () { return mats.length; },
 				getMaterial: function (i) { return material(mats[i]); },
 				findSimulationSettingsProvider: function (name) {
@@ -678,19 +723,50 @@ function meshBuilder() {
 	return m;
 }
 
+// The mesh's own points, in the node's space, as getCurrentShape().getGeometry()
+// gives them: the corners of its local box and of its mesh boxes.
+function editableMesh(d) {
+	var boxes = [];
+	if (d.bbox_local) { boxes.push(d.bbox_local); }
+	(d.mesh_boxes || []).forEach(function (b) { boxes.push(b); });
+	var pts = [];
+	boxes.forEach(function (b) {
+		for (var i = 0; i < 8; i++) { pts.push([b[i & 1 ? 1 : 0][0], b[i & 2 ? 1 : 0][1], b[i & 4 ? 1 : 0][2]]); }
+	});
+	return {
+		getNumVertices: function () { return pts.length; },
+		getVertex: function (i) { return new Vec(pts[i]); },
+		setVertex: function (i, v) { pts[i] = [v.x, v.y, v.z]; },
+		beginEdit: function () { /* nothing to prepare */ },
+		finishEdit: function () {
+			var k = 0;
+			function box() {
+				var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+				for (var i = 0; i < 8; i++, k++) {
+					for (var a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], pts[k][a]); mx[a] = Math.max(mx[a], pts[k][a]); }
+				}
+				return [mn, mx];
+			}
+			if (d.bbox_local) { d.bbox_local = box(); }
+			if (d.mesh_boxes) { d.mesh_boxes = d.mesh_boxes.map(box); }
+			// Like Daz Studio: edited points are not recorded for undo, so
+			// they do not mark an open undo block.
+			dirty = true;
+		}
+	};
+}
+
 function fakeMesh(node) {
 	var d = node.d;
 	var m = meshBuilder();
 	if (d.mesh_boxes) {
-		var p = node.getWSPos(), sc = node.getWSScale();
-		var R = eulerM(valuesOf(d, "rotation", [0, 0, 0]), "YZX", "applied");
+		var map = toWorld(node);
 		d.mesh_boxes.forEach(function (box, bi) {
 			var base = m.v.length, c = [0, 0, 0];
 			for (var q6 = 0; q6 < 6; q6++) { m.mat.push((d.mesh_box_materials || [])[bi] || 0); }
 			for (var i = 0; i < 8; i++) {
 				var l = [box[i & 1 ? 1 : 0][0], box[i & 2 ? 1 : 0][1], box[i & 4 ? 1 : 0][2]];
-				var w = mvec(R, [l[0] * sc, l[1] * sc, l[2] * sc]);
-				m.v.push([p.x + w[0], p.y + w[1], p.z + w[2]]);
+				m.v.push(map(l));
 				c = [c[0] + m.v[base + i][0] / 8, c[1] + m.v[base + i][1] / 8, c[2] + m.v[base + i][2] / 8];
 			}
 			[[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]].forEach(function (q) {
@@ -869,7 +945,12 @@ global.Scene = {
 	getTime: function () {
 		return state.time !== undefined && state.time !== null ? state.time : (state.frame || 0) * Scene.getTimeStep();
 	},
-	setTime: function (t) { state.time = t; state.frame = Math.round(t / Scene.getTimeStep()); saveState(); },
+	setTime: function (t) {
+		state.time = t; state.frame = Math.round(t / Scene.getTimeStep());
+		// Daz Studio counts a frame change inside an undo block as a change.
+		if (holds.length) { holds[holds.length - 1] = true; }
+		saveState();
+	},
 	getFrame: function () { return Math.round(Scene.getTime() / Scene.getTimeStep()); },
 	setFrame: function (f) { Scene.setTime(f * Scene.getTimeStep()); },
 	getPrimarySelection: primary,
@@ -910,7 +991,13 @@ global.Scene = {
 		changed();
 		return true;
 	},
-	clear: function () { state.nodes = []; state.filename = ""; state.modified = false; state.noTonemapper = true; saveState(); },
+	clear: function () {
+		state.nodes = []; state.filename = ""; state.modified = false; state.noTonemapper = true;
+		// Clearing the scene empties the undo stack, also the block that is open.
+		holds = holds.map(function () { return false; });
+		state.undoCaptions = [];
+		saveState();
+	},
 	loadScene: function (file, method) {
 		var data;
 		try { data = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { return 1; }
@@ -930,7 +1017,8 @@ global.Scene = {
 		saveState();
 		return 0;
 	},
-	markChanged: process.env.DAZMCP_FAKE_NO_MARK_CHANGED ? undefined : function () { changed(); },
+	markChanged: process.env.DAZMCP_FAKE_NO_MARK_CHANGED ? undefined
+		: function () { state.modified = true; dirty = true; },
 	saveScene: function (file) {
 		var data = JSON.stringify({ nodes: state.nodes, endFrame: state.endFrame, animRange: state.animRange,
 			timeStep: state.timeStep });
@@ -1891,10 +1979,14 @@ global.DzTransferUtility = function () {
 		if (!tgt.d.geometry && !tgt.d.mesh_boxes) { return false; }
 		var box = tgt.getWSBoundingBox();
 		var sp = src.getWSPos(), ss = src.getWSScale();
+		// Like Daz Studio, it works on the mesh's own points: a move, turn or
+		// scale of the target node is lost.
+		var own = tgt.d.bbox_local;
 		var d = {
-			class: "DzFigure", label: tgt.d.label, name: tgt.d.name, geometry: true,
-			bbox_local: [[(box.min.x - sp.x) / ss, (box.min.y - sp.y) / ss, (box.min.z - sp.z) / ss],
-				[(box.max.x - sp.x) / ss, (box.max.y - sp.y) / ss, (box.max.z - sp.z) / ss]],
+			class: "DzFigure", label: tgt.d.name || tgt.d.label, name: tgt.d.name, geometry: true,
+			bbox_local: own ? [own[0].slice(), own[1].slice()]
+				: [[(box.min.x - sp.x) / ss, (box.min.y - sp.y) / ss, (box.min.z - sp.z) / ss],
+					[(box.max.x - sp.x) / ss, (box.max.y - sp.y) / ss, (box.max.z - sp.z) / ss]],
 			position: [0, 0, 0], rotation: [0, 0, 0],
 			materials: tgt.d.materials || [],
 			content_type: cfg.useContentType ? cfg.contentType : "Follower",
