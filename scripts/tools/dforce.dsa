@@ -1,7 +1,12 @@
 var ENGINE_CLASS = "DzDForceEngine";
 
+// Daz Studio 6.26 keeps the custom range in one DzInt2Property, "Simulation
+// Range" (x = first frame, y = last frame); "Start Frame" and "End Frame" are
+// kept as a fallback for other versions.
+var RANGE = ["Simulation Range"];
+
 var SETTINGS = {
-	frames: ["Frame(s) to Simulate", "Frames to Simulate"],
+	frames: ["Frames To Simulate", "Frame(s) to Simulate"],
 	start_frame: ["Start Frame"],
 	end_frame: ["End Frame"],
 	from_memorized_pose: ["Start Bones From Memorized Pose"],
@@ -211,11 +216,36 @@ function applyValue(p, key, value) {
 	if (DazMcp.propType(p) === "enum") { setEnum(p, key, value); } else { DazMcp.setPropValue(p, value); }
 }
 
+function rangeProp(elements) {
+	var p = findSetting(elements, RANGE);
+	return p && typeof p.getInt2Value === "function" && typeof p.setInt2Value === "function" ? p : null;
+}
+
+function rangeOf(p) {
+	var v = p.getInt2Value();
+	return [Number(v.x), Number(v.y)];
+}
+
+function applyRange(elements, values, out) {
+	var p = rangeProp(elements);
+	var before, start, end;
+	if (!p) { return false; }
+	before = rangeOf(p);
+	start = values.start_frame !== undefined ? values.start_frame : before[0];
+	end = values.end_frame !== undefined ? values.end_frame : before[1];
+	p.setInt2Value(new DzInt2(start, end));
+	out.changed.push({ key: "frame_range", label: p.getLabel(), before: before, value: rangeOf(p) });
+	return true;
+}
+
 function applySettings(elements, values) {
 	var out = { changed: [], not_found: [] };
+	var hasRange = values.start_frame !== undefined || values.end_frame !== undefined;
+	var ranged = hasRange && applyRange(elements, values, out);
 	var key, p, before;
 	for (key in values) {
 		if (!values.hasOwnProperty(key)) { continue; }
+		if (ranged && (key === "start_frame" || key === "end_frame")) { continue; }
 		p = findSetting(elements, SETTINGS[key] || [key]);
 		if (!p) { out.not_found.push(key); continue; }
 		before = valueOf(p);
@@ -227,9 +257,14 @@ function applySettings(elements, values) {
 
 function settingsReport(elements) {
 	var out = {};
+	var range = rangeProp(elements);
 	var key, p;
 	for (key in SETTINGS) {
 		if (!SETTINGS.hasOwnProperty(key)) { continue; }
+		if (range && (key === "start_frame" || key === "end_frame")) {
+			out[key] = rangeOf(range)[key === "start_frame" ? 0 : 1];
+			continue;
+		}
 		p = findSetting(elements, SETTINGS[key]);
 		out[key] = p ? valueOf(p) : null;
 	}
@@ -815,8 +850,26 @@ function doClear(args) {
 		return { cleared: "all" };
 	}
 	nodes = requireItems(args.items, "items");
-	trigger("clear", nodes);
+	if (!clearEach(dforceEngine(mgr, false), nodes)) { trigger("clear", nodes); }
 	return { cleared: labelsOf(nodes) };
+}
+
+// Each item's dForce modifier clears only its own result (the engine's
+// clearSimulation clears every item, whatever list it gets).
+function clearEach(eng, nodes) {
+	var mods = [];
+	var i, m;
+	for (i = 0; i < nodes.length; i++) {
+		m = null;
+		try { m = eng.findDForceModifierOnNode(nodes[i]); } catch (e) { m = null; }
+		if (!m || typeof m.clearSimulationData !== "function") { return false; }
+		mods.push(m);
+	}
+	for (i = 0; i < mods.length; i++) {
+		mods[i].clearSimulationData();
+		try { nodes[i].update(); } catch (e2) { /* redrawn later */ }
+	}
+	return true;
 }
 
 function doSimulate(args) {
@@ -857,6 +910,9 @@ function doSimulate(args) {
 	off = connectSignal(mgr, "simulationFinished", function (ok) { signals.finished = !!ok; });
 	signals.connected = !!off;
 	disconnect = [off,
+		connectSignal(eng, "simulateFinished", function (ok) {
+			if (signals.finished === null) { signals.finished = ok === undefined ? true : !!ok; }
+		}),
 		connectSignal(mgr, "simulationError", function (msg) { errors.push(String(msg)); }),
 		connectSignal(eng, "simulationError", function (msg) {
 			if (errors.indexOf(String(msg)) < 0) { errors.push(String(msg)); }
@@ -894,6 +950,9 @@ function doSimulate(args) {
 	out.memorized_pose = memorized;
 	if (saved.length) { out.zero_pose = { values_zeroed: saved.length, restored: true }; }
 	out.finished_signal = signals.finished;
+	// With items, DzDForceEngine.customSimulate runs to the end before it
+	// returns and emits no signal: no error then means it finished.
+	out.finished = signals.finished !== null ? signals.finished : true;
 	if (args.freeze_after) {
 		out.frozen = [];
 		for (i = 0; i < plan.dynamic.length; i++) {

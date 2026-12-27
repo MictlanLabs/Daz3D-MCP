@@ -77,7 +77,8 @@ var PROP_CLASSES = {
 	bool: ["DzBoolProperty", "DzIntProperty", "DzNumericProperty", "DzProperty"],
 	image: ["DzImageProperty", "DzProperty"],
 	string: ["DzStringProperty", "DzProperty"],
-	node: ["DzNodeProperty", "DzProperty"]
+	node: ["DzNodeProperty", "DzProperty"],
+	int2: ["DzInt2Property", "DzNumericProperty", "DzProperty"]
 };
 
 // --------------------------------------------------------- templates ----
@@ -277,11 +278,21 @@ function Prop(data, label, onChange) {
 	this.onChange = onChange || changed;
 }
 Prop.prototype.getLabel = function () { return this.l; };
+Prop.prototype.getInt2Value = function () {
+	if (this.d.type !== "int2") { throw new TypeError("getInt2Value is only on a DzInt2Property"); }
+	return new global.DzInt2(this.d.value[0], this.d.value[1]);
+};
+Prop.prototype.setInt2Value = function (v) {
+	if (this.d.type !== "int2" || !(v instanceof global.DzInt2)) { throw new TypeError("setInt2Value needs a DzInt2"); }
+	this.d.value = [v.x, v.y];
+	this.onChange();
+};
 Prop.prototype.getName = function () { return this.d.name || this.l; };
 Prop.prototype.className = function () { return PROP_CLASSES[this.d.type || "float"][0]; };
 Prop.prototype.inherits = function (c) { return PROP_CLASSES[this.d.type || "float"].indexOf(c) >= 0; };
 Prop.prototype.getValue = function (t) {
 	if (this.d.type === "bool") { return this.d.value ? 1 : 0; }
+	if (this.d.type === "int2") { return this.d.value[0]; }
 	if (this.d.type === "node") { return wrap(byId(this.d.value)); }
 	if (this.d.keys && this.d.keys.length) { return keyValue(this.d.keys, arguments.length ? t : now()); }
 	return this.d.value;
@@ -304,7 +315,9 @@ Prop.prototype.setValue = function (v) {
 		this.onChange();
 		return;
 	}
-	if (this.d.type === "color" || this.d.type === "image") { throw new Error("setValue on " + this.d.type); }
+	if (this.d.type === "color" || this.d.type === "image" || this.d.type === "int2") {
+		throw new Error("setValue on " + this.d.type);
+	}
 	if (typeof v !== "number" && this.d.type !== "string") { throw new Error("setValue needs a number"); }
 	if (this.d.min !== undefined && this.d.type !== "string") { v = Math.max(this.d.min, Math.min(this.d.max, v)); }
 	if (this.d.type === "bool") { v = !!v; }
@@ -1384,18 +1397,20 @@ function dforceSettingsProps() {
 			"Initialization Time": f(0, 0, 10),
 			"Start Bones From Memorized Pose": { type: "bool", value: true, fixed: true },
 			"Pose Transition Time": f(1, 0, 10),
-			"Frame(s) to Simulate": { type: "enum", value: 0, fixed: true,
+			"Frames To Simulate": { type: "enum", value: 0, fixed: true,
 				items: ["Current Frame", "Animated (Use Timeline Play Range)", "Animated (Custom)"] },
 			"Stabilization Time": f(1, 0, 10),
-			"Start Frame": i(0, 0, 100000),
-			"End Frame": i(30, 0, 100000),
-			"Frames Per Second (FPS) Multiplier": i(2, 1, 10),
+			// Daz Studio 6.26: one DzInt2Property, no "Start Frame" / "End Frame".
+			"Simulation Range": { type: "int2", value: [1, 30], fixed: true },
+			"Frames Per Second (FPS) Multiplier": { type: "int", value: 2, min: 1, max: 10, fixed: true,
+				name: "Frames Per Second Multiplier" },
 			"Subframes": i(8, 1, 64),
-			"Iterations (Per Subframe)": i(32, 1, 128),
+			"Iterations (Per Subframe)": { type: "int", value: 32, min: 1, max: 128, fixed: true, name: "Iterations" },
 			"Collision Mesh Resolution": { type: "enum", value: 0, items: ["Base", "Viewport"], fixed: true },
 			"Collision Mode": { type: "enum", value: 1, fixed: true, items: ["Best - Continuous : CCD",
 				"Better - Continuous : CCD Vertex-Face", "Good - Discrete : Swept Vertex"] },
-			"Collision Iterations (Per Subframe)": i(4, 1, 32)
+			"Collision Iterations (Per Subframe)": { type: "int", value: 4, min: 1, max: 32, fixed: true,
+				name: "Collision Iterations" }
 		};
 	}
 	return state.dforceSettings;
@@ -1426,12 +1441,18 @@ function settingValues() {
 	return out;
 }
 
+// Like Daz Studio 6.26: DzSimulationMgr.simulate() emits simulationFinished;
+// DzDForceEngine.customSimulate(nodes) runs to the end before it returns, emits
+// no signal and returns an error when it is cancelled.
+var CANCELLED = 0x2a;
 function runSimulation(nodes, mode) {
+	var custom = mode === "custom";
 	if (state.dforceError) {
 		simulationMgr.simulationError.emit(state.dforceError);
-		simulationMgr.simulationFinished.emit(false);
-		return 0;
+		if (!custom) { simulationMgr.simulationFinished.emit(false); }
+		return custom ? 1 : 0;
 	}
+	if (custom && state.dforceCancel) { return CANCELLED; }
 	var ids = nodes ? nodes.map(function (n) { return n.d.id; }) : null;
 	var values = settingValues();
 	var simulated = [];
@@ -1440,14 +1461,14 @@ function runSimulation(nodes, mode) {
 		if (d.dforce.props["Freeze Simulation"].value || d.sim_visible === false) { return; }
 		if (ids && ids.indexOf(d.id) < 0) { return; }
 		var fig = d.fitted_to ? byId(d.fitted_to) : null;
-		d.dforce.simulated = { frame: Scene.getFrame(), frames: values["Frame(s) to Simulate"],
+		d.dforce.simulated = { frame: Scene.getFrame(), frames: values["Frames To Simulate"], range: values["Simulation Range"],
 			from_memorized: !!values["Start Bones From Memorized Pose"], memorized_turned: fig ? memorizedTurned(fig) : 0 };
 		simulated.push(d.label);
 	});
 	state.dforceRuns = (state.dforceRuns || []).concat([{ mode: mode, simulated: simulated, settings: values,
 		nodes: nodes ? nodes.map(function (n) { return n.d.label; }) : null }]);
 	changed();
-	simulationMgr.simulationFinished.emit(!state.dforceCancel);
+	if (!custom) { simulationMgr.simulationFinished.emit(!state.dforceCancel); }
 	return 0;
 }
 
@@ -1464,9 +1485,20 @@ var dforceElement = {
 var dforceEngine = {
 	className: function () { return "DzDForceEngine"; },
 	simulationError: signal(),
+	simulateFinished: signal(),
 	customSimulate: function (nodes) { return runSimulation(nodes, "custom"); },
 	simulate: function () { return runSimulation(null, "scene"); },
-	getSimulationElements: function () { return [dforceElement]; }
+	getSimulationElements: function () { return [dforceElement]; },
+	// It clears every item, whatever list it gets.
+	clearSimulation: function () { return simulationMgr.clearSimulation(); },
+	findDForceModifierOnNode: function (node) {
+		var d = node && node.d;
+		if (!d || !d.dforce) { return null; }
+		return {
+			className: function () { return "DzDForceModifier"; },
+			clearSimulationData: function () { d.dforce.simulated = null; changed(); }
+		};
+	}
 };
 
 var simulationMgr = {
@@ -1494,9 +1526,8 @@ var ACTIONS = [
 	{ cls: "DzDForceRemoveAction", text: "&Remove dForce Modifier", run: function () {
 		state.nodes.forEach(function (d) { if (d.selected && d.dforce) { delete d.dforce; changed(); } });
 	} },
-	{ cls: "DzDForceClearAction", text: "Clear dForce Simulation from Selected Item(s)", run: function () {
-		state.nodes.forEach(function (d) { if (d.selected && d.dforce) { d.dforce.simulated = null; changed(); } });
-	} }
+	// Daz Studio 6.26 has no action that clears only the selected items.
+	{ cls: "DzClearSimulationAction", text: "Clear Simulation Data", run: function () { simulationMgr.clearSimulation(); } }
 ];
 
 function action(a) {
