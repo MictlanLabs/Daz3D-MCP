@@ -122,9 +122,11 @@ def test_info_reports_the_engine_and_its_settings(server):
     assert settings["pose_transition_time"] == 1 and settings["stabilization_time"] == 1
     assert settings["collision_mode"].startswith("Better") and settings["fps_multiplier"] == 2
     every = call(server, "dforce_info", all_settings=True)["all_settings"]
-    frames = next(s for s in every if s["label"] == "Frame(s) to Simulate")
+    frames = next(s for s in every if s["label"] == "Frames To Simulate")
     assert frames["options"][2] == "Animated (Custom)" and frames["element"] == "dForce Simulation Options"
     assert "Velocity Limit" not in {s["label"] for s in every}
+    # Daz Studio 6.26 keeps the custom range in "Simulation Range" (a DzInt2Property).
+    assert settings["start_frame"] == 1 and settings["end_frame"] == 30
 
 
 def test_info_without_dforce(bridge, server):
@@ -215,6 +217,8 @@ def test_simulate_only_some_items_against_their_figure_and_a_bed(bridge, server)
     assert run["settings"]["Pose Transition Time"] == 1.5
     changed = {c["key"]: c for c in res["settings_changed"]}
     assert changed["subframes"]["before"] == 8 and changed["subframes"]["value"] == 16
+    # DzDForceEngine.customSimulate runs to the end and emits no signal.
+    assert res["finished"] is True and res["finished_signal"] is None
 
     call(server, "dforce_setup", items=["Leggings"], modifier="none")
     again = call(server, "dforce_simulate", items=["Long Dress"])
@@ -226,6 +230,10 @@ def test_simulate_an_animation(bridge, server):
     res = call(server, "dforce_simulate", frames=[0, 60], start_pose="current")
     assert res["settings"]["frames"] == "Animated (Custom)"
     assert res["settings"]["start_frame"] == 0 and res["settings"]["end_frame"] == 60
+    assert last_run(bridge)["settings"]["Simulation Range"] == [0, 60]
+    assert {"key": "frame_range", "label": "Simulation Range", "before": [1, 30], "value": [0, 60]} in \
+        res["settings_changed"]
+    assert not [w for w in res["warnings"] if "Not found" in w]
     assert res["settings"]["from_memorized_pose"] is False
     timeline = call(server, "dforce_simulate", frames="play_range")
     assert timeline["settings"]["frames"] == "Animated (Use Timeline Play Range)"
@@ -269,6 +277,8 @@ def test_simulate_errors(bridge, server):
     set_state(bridge, dforceError=None, dforceCancel=True)
     code, text = failure(server, "dforce_simulate")
     assert code == "simulation_failed" and "stopped before the end" in text
+    code, text = failure(server, "dforce_simulate", items=["Long Dress"])
+    assert code == "simulation_failed"  # Cancel on the progress window, items mode
     set_state(bridge, dforceCancel=False)
 
     assert request(server, "dforce_simulate", frames=[10, 5]).isError
@@ -286,7 +296,8 @@ def test_unknown_settings_are_reported(server):
 
 
 def test_freeze_after_and_clear(bridge, server):
-    call(server, "dforce_setup", items=["Long Dress"], modifier="dynamic")
+    call(server, "dforce_setup", items=["Long Dress", "Leggings"], modifier="dynamic")
+    call(server, "dforce_simulate", items=["Leggings"])
     res = call(server, "dforce_simulate", items=["Long Dress"], freeze_after=True)
     assert res["frozen"] == ["Long Dress"]
     dress = node(read_state(bridge), "Long Dress")
@@ -296,6 +307,8 @@ def test_freeze_after_and_clear(bridge, server):
     cleared = call(server, "dforce_clear", items=["Long Dress"])
     assert cleared == {"cleared": ["Long Dress"]}
     assert node(read_state(bridge), "Long Dress")["dforce"]["simulated"] is None
+    # Only that item: the engine's clearSimulation would clear every item.
+    assert node(read_state(bridge), "Leggings")["dforce"]["simulated"] is not None
 
     call(server, "dforce_setup", items=["Long Dress"], freeze=False)
     call(server, "dforce_simulate")
