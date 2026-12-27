@@ -21,7 +21,12 @@ If `daz_status` fails, tell the user to open Daz Studio and run
 
 ## Safety rules
 
-- Never throw away the user's work. `scene_new` and `scene_open` refuse when
+- Never throw away the user's work. Changes made with the tools count as
+  unsaved work, like changes made by hand. Edit > Undo in Daz Studio takes back
+  one script ("Daz3D-MCP <script>"); a tool that works in several scripts
+  (anim_import, render_shots, wearable_refit with fix) leaves several steps,
+  and wearable_from_mesh leaves none (use a restore point to go back).
+  `scene_new` and `scene_open` refuse when
   the scene has unsaved changes; ask the user whether to save first
   (`scene_save`) before passing `discard_changes=true`. The discarded changes
   are kept as a restore point (`checkpoint` in the result): tell the user.

@@ -20,7 +20,15 @@ function dazmcpTool(args) {
 
 	// Checked before anything changes, and removed only right before rendering.
 	if (DazMcp.fileExists(outPath) && args.overwrite !== true) { DazMcp.clearTarget(outPath, false); }
-	var settings = DazMcp.applyRenderSettings(args);
+	// The settings stay after the render, so they count as a change of the
+	// scene (the frame and camera below are put back, so they run outside).
+	var lasting = ["width", "height", "max_samples", "max_time", "quality"].some(function (k) {
+		return args[k] !== undefined && args[k] !== null;
+	});
+	if (lasting) { DazMcp.TRACK_CHANGES = true; DazMcp.TOOL = "render settings"; }
+	var held = lasting && DazMcp.beginChanges();
+	var settings;
+	try { settings = DazMcp.applyRenderSettings(args); } finally { if (held) { DazMcp.endChanges(); } }
 	var v3d = DazMcp.viewport3d();
 	var previous = v3d ? v3d.getCamera() : null;
 	var camera = previous;

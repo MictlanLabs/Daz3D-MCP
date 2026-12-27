@@ -5,10 +5,21 @@
 
 function dazmcp_entry(argsJson) {
 	var response;
+	var held = false;
+	var readOnly = false;
+	var noUndo = false;
 	DazMcp._log = [];
 	try {
 		var args = DazMcp.fromJson(argsJson);
+		// A script that only reads in some calls defines dazmcpReadOnly(args);
+		// one whose changes Daz Studio cannot undo and redo cleanly defines
+		// dazmcpNoUndo(args): it runs outside an undo block and marks the scene
+		// as changed when it succeeds.
+		readOnly = typeof dazmcpReadOnly === "function" && dazmcpReadOnly(args);
+		noUndo = !readOnly && typeof dazmcpNoUndo === "function" && dazmcpNoUndo(args);
+		held = (readOnly || noUndo) ? false : DazMcp.beginChanges();
 		var result = dazmcpTool(args);
+		if (noUndo && DazMcp.TRACK_CHANGES === true) { DazMcp.markUnsaved(); }
 		response = { ok: true, result: (result === undefined ? null : result) };
 	} catch (e) {
 		response = {
@@ -21,6 +32,9 @@ function dazmcp_entry(argsJson) {
 			}
 		};
 	}
+	// Also after an error: what the call changed before it stopped is unsaved
+	// work, and Edit > Undo can take it back.
+	if (held) { DazMcp.endChanges(); }
 	if (DazMcp._log.length) {
 		response.log = DazMcp._log;
 	}

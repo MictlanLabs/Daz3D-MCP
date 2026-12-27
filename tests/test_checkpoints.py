@@ -569,3 +569,12 @@ def test_command_line_lists_and_deletes(opened, server, store, capsys):
     assert run("--delete", made)[0] == 0 and store.all() == []
     code, text = run("--delete", made, "--delete", "../..")
     assert code == 1 and "No restore point ../.." in text
+
+
+def test_unsaved_state_survives_without_mark_changed_when_only_undo_marks(server, opened, monkeypatch):
+    monkeypatch.setenv("DAZMCP_FAKE_UNDO_ONLY", "1")
+    rename(server, "Sofa", "Couch")
+    assert scene_state(server)["modified"] is True
+    monkeypatch.setenv("DAZMCP_FAKE_NO_MARK_CHANGED", "1")
+    made = call(server, "scene_checkpoint")
+    assert "warning" not in made and scene_state(server)["modified"] is True

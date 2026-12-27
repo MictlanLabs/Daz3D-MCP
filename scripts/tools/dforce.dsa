@@ -904,6 +904,10 @@ function doSimulate(args) {
 	return out;
 }
 
+function dazmcpReadOnly(args) {
+	return (args.action || "info") === "info";
+}
+
 function dazmcpTool(args) {
 	var action = args.action || "info";
 	if (action === "info") { return doInfo(args); }

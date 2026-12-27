@@ -8,7 +8,29 @@
 
 var DazMcp = {};
 
-DazMcp.LIB_VERSION = "0.5.0";
+DazMcp.LIB_VERSION = "0.6.0";
+
+// ------------------------------------------------------------ changes ----
+// Daz Studio counts the scene as changed (Scene.needsSave) only when an undo
+// block is accepted: a property set from a script outside one leaves the scene
+// looking saved. Scripts that change the scene run inside one undo block, so
+// their changes count as unsaved work, like changes made by hand, and
+// Edit > Undo takes back that script ("Daz3D-MCP <script>"). A block with no
+// change adds nothing. The MCP server sets DazMcp.TOOL and
+// DazMcp.TRACK_CHANGES for each script; a script that only reads in some calls
+// defines dazmcpReadOnly(args) (see entry.dsa).
+DazMcp.TOOL = "script";
+DazMcp.TRACK_CHANGES = false;
+
+DazMcp.beginChanges = function () {
+	if (DazMcp.TRACK_CHANGES !== true || typeof beginUndo !== "function") { return false; }
+	try { beginUndo(); } catch (e) { DazMcp.log("beginUndo: " + e); return false; }
+	return true;
+};
+
+DazMcp.endChanges = function () {
+	try { acceptUndo("Daz3D-MCP " + DazMcp.TOOL); } catch (e) { DazMcp.log("acceptUndo: " + e); }
+};
 
 // ---------------------------------------------------------------- JSON ----
 // Daz Studio 4.x and 6 both ship a JSON object, but keep a tiny fallback so an
@@ -137,11 +159,16 @@ DazMcp.markUnsaved = function () {
 	var camera;
 	try { Scene.markChanged(); } catch (e) { DazMcp.log("markChanged: " + e); }
 	if (!Scene.needsSave()) {
+		// Without markChanged: an accepted undo block with a change marks it.
 		try {
+			if (typeof beginUndo === "function") { beginUndo(); }
 			camera = new DzBasicCamera();
 			Scene.addNode(camera);
 			Scene.removeNode(camera);
 		} catch (e2) { DazMcp.log("mark as changed: " + e2); }
+		try { if (typeof acceptUndo === "function") { acceptUndo("Daz3D-MCP unsaved changes"); } } catch (e3) {
+			DazMcp.log("mark as changed: " + e3);
+		}
 	}
 	return Scene.needsSave() === true;
 };
